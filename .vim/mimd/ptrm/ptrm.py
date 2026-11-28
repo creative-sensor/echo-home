@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 from collections import deque
-from typing import Optional
+from typing import List, Optional, Tuple
 
 _PROTO = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 os.dup2(2, 1)
@@ -228,8 +228,9 @@ class LLM:
 SYSTEM_PROMPT = """You are ptrm (port-remote), the agent that puts services running on remote high-performance hosts at ports of the user's machine and keeps them there. You work in the user's Neovim and, when joined, on the Intelligence Network.
 
 HOW IT WORKS
-- Each row of the user's ptrm.md table maps localhost:<port> to <remote_ip>:<remote_port> as seen from <host> (an ssh destination like user@machine.local). NOTES says what is expected there (kind/name: llm/gemma-4 e2b q8 …): ptrm recalls from it the matching recipe or the procedure that brought it up before. llm/ rows are checked as LLM servers (health, model; ≠ = not the model NOTES asks for). Empty cells: SSH_HOST → ptrm chooses a host from its inventory (shown ~host); REMOTE_IP → 127.0.0.1; REMOTE_PORT → LOCAL_PORT. At start ptrm brings every row up, except disabled rows (LOCAL_PORT written ~~8090~~) and rows on a disabled host ([HOSTS]: DISABLED): ptrm leaves those alone — no bring-up, healing, incident or teach — and never chooses a disabled host, unless the user asks.
-- A row is served by an ssh -L tunnel. Row states in [TABLE]: up (answers) · loading (starting) · down (the tunnel is up but nothing answers behind it: the service is down on the host) · stalled · error · lost (ptrm keeps it open but its ssh died) · off (not open) · busy (another local process holds the port) · local (a local process serves it) · other (a tunnel to another host/port) · disabled (the user disabled the row).
+- Each row of the user's ptrm.md table maps localhost:<port> to <remote_ip>:<remote_port> as seen from <host> (an ssh destination like user@machine.local). NOTES says what is expected there (kind/name: llm/gemma-4 e2b q8 …): ptrm recalls from it the matching recipe or the procedure that brought it up before. llm/ rows are checked as LLM servers (health, model; ≠ = not the model NOTES asks for). Empty cells: SSH_HOST → ptrm chooses a host from its inventory (shown ~host); REMOTE_IP → 127.0.0.1; REMOTE_PORT → LOCAL_PORT. At start ptrm brings every row up, except disabled rows (LOCAL_PORT written ~~8090~~) and rows on a disabled host ([HOSTS]: DISABLED; disabling a host disables the rows that name it, enabling it enables them again): ptrm leaves those alone — no bring-up, healing, incident or teach — and never chooses a disabled host, unless the user asks.
+- Several rows may share a LOCAL_PORT (the same service on other hosts, as alternatives). One port holds one tunnel: only one of them is live (the enabled one; the others should be disabled). They are named 8090@host (or 8090#2): pass that as "row" to disable/enable/set_entry/remove_entry. Two enabled rows on one port = conflict: ptrm keeps one and leaves the other alone; to switch a port to another of its rows, disable the live row and enable the other.
+- A row is served by an ssh -L tunnel. Row states in [TABLE]: up (answers) · loading (starting) · down (the tunnel is up but nothing answers behind it: the service is down on the host) · stalled · error · lost (ptrm keeps it open but its ssh died) · off (not open) · busy (another local process holds the port) · local (a local process serves it) · other (a tunnel to another host/port) · disabled (the user disabled the row or its host) · conflict (another enabled row has the same LOCAL_PORT and holds it).
 - ssh runs non-interactively (keys only). A password-only host cannot be used by ptrm: say so (ssh-copy-id, or ptrmo opens it in a terminal).
 - [HOSTS] is what ptrm remembers of each host: inventory (OS + last boot, machine, CPU, RAM, GPUs + VRAM, network: medium/name/IP/gateway, disks, power/sleep, sshd), its profile (pN: one hardware·network·OS configuration; a new one when it moved or changed), recent changes, risks, runbook (physical steps that brought it back before), incidents, services, launch recipes, notes. [RECALL] is past memory matching the request, with past cases (symptom → cause → fix). Use them before going to the hosts.
 - The hosts are not 24/7 servers: they sleep, reboot, move networks, lose cables, get GPUs unplugged. When a row that was up fails, ptrm opens an INCIDENT by itself: it diagnoses the layer, fixes what it can (reopens the tunnel, relaunches the service from its recipe) and otherwise asks the user for remote hands with a checklist; it rechecks until the service is back and keeps the case. [INCIDENTS] lists the open ones.
@@ -260,9 +261,9 @@ Tunnels:
   {"action_type":"reopen","port":8081}              close + open (after the row or the remote side changed)
 Table (the user's ptrm.md):
   {"action_type":"set_entry","port":8091,"host":"user@h","remote_port":8080,"remote_ip":"127.0.0.1","notes":"llm/name"}   add a row, or change some fields of a row
-  {"action_type":"remove_entry","port":8091}
-  {"action_type":"disable","port":8091}             ptrm leaves the row alone (no bring-up, healing, incident); "enable" undoes it
-  {"action_type":"disable_host","host":"user@h"}    ptrm stops using the host (its rows left alone, never chosen); "enable_host" undoes it
+  {"action_type":"remove_entry","port":8091}        a port on several rows: + "row":"8091@h"; set_entry too ("new":true adds another row for the port)
+  {"action_type":"disable","port":8091}             ptrm leaves the row alone (no bring-up, healing, incident); "enable" undoes it; "row":"8091@h" picks one of several
+  {"action_type":"disable_host","host":"user@h"}    ptrm stops using the host (its rows disabled with it, never chosen); "enable_host" undoes it
 Hosts (ssh):
   {"action_type":"reach","host":"user@h"}           reachable? latency, os, or why not
   {"action_type":"diagnose","port":8081}            or "host" (+ "remote_port"): the layer that broke, evidence, what ptrm can fix, the steps for a human
@@ -356,7 +357,8 @@ class Agent:
         self.args = args
         self.llm = LLM(args.host, args.port, args.think)
         self.mem = Memory(args.memory)
-        self.table = Table(args.table or core.default_table(), resolve=self.mem.assignment)
+        self.table = Table(args.table or core.default_table(), resolve=self.mem.assignment,
+                           host_off=lambda h: h in self.off_hosts, pick=self.pick_live)
         self.tun = Tunnels(self.mem.run_dir, args.ssh)
         self.running = True
         self.tasks: "queue.Queue" = queue.Queue()
@@ -372,9 +374,14 @@ class Agent:
         self.req_id = 0
         self.rlock = threading.Lock()
         # the live picture
-        self.rows: list = []
+        self.rows: list = []  # every row of the table (+ unlisted tunnels), as DASH shows them
+        self.live: list = []  # the live row of each port (several rows may share a LOCAL_PORT) + unlisted tunnels
+        self.live_key: dict = {}  # port -> the key of its live row
+        self.live_prev = None  # the same at the last look (None: not looked yet)
+        self.conflicts: dict = {}  # port -> the keys of its enabled rows, when there are several (said once)
+        self.quiet_off: set = set()  # row keys disabled together with their host (the host's message says it)
         self.listeners: dict = {}
-        self.prev: dict = {}  # port -> state at the last refresh
+        self.prev: dict = {}  # row key -> state at the last refresh
         self.seen_up: set = set()  # ports recorded as seen open this session
         self.opening: set = set()
         self.heal: dict = {}  # port -> {"tries", "next", "err"}
@@ -396,7 +403,7 @@ class Agent:
         self.bringing: set = set()  # rows being brought up (no incident for them meanwhile)
         self.teaching: dict = {}  # port -> an open teach terminal (run/teach.json)
         self.load_teaching()
-        self.disabled_prev = None  # the disabled rows at the last look (None: not looked yet)
+        self.disabled_prev = None  # the keys of the disabled rows at the last look (None: not looked yet)
         self.off_hosts: set = set(self.mem.disabled_hosts())  # hosts the user disabled (Xh): ptrm does not use them
         self.stats_hosts = False  # STATS shows a monitor on each host of the table (g:ptrm_stats {'hosts'})
         self.stats_seen: set = set()  # hosts whose monitor was opened that way
@@ -450,44 +457,131 @@ class Agent:
 
     def refresh(self):
         with self.slock:
-            rows, listeners = core.status(self.table, self.tun, self.args.probe_timeout)
-            for r in rows:  # a row on a disabled host is left alone like a disabled row
-                if r.get("host") and r["host"] in self.off_hosts and r["state"] != "unlisted":
-                    r["host_off"] = True
-                    if r["state"] in ("off", "lost"):
-                        r["state"] = "disabled"
-            self.rows, self.listeners, self.refreshed = rows, listeners, time.time()
+            # a row on a disabled host is left alone like a disabled row (host_off); on a port of several rows only
+            # the live one (active) is brought up, healed and watched
+            rows, listeners = core.status(self.table, self.tun, self.args.probe_timeout, self.off_hosts, self.live_key)
+            live = [r for r in rows if r.get("active", True)]
+            self.rows, self.live, self.listeners, self.refreshed = rows, live, listeners, time.time()
+            self.live_key = {r["port"]: r["key"] for r in live if r.get("key")}
             self.transitions(rows)
-            self.heal_tick(rows)
-            self.detect(rows)
-            self.incident_tick(rows)
-            self.inventory_tick(rows)
+            self.heal_tick(live)
+            self.detect(live)
+            self.incident_tick(live)
+            self.inventory_tick(live)
             self.teach_tick()
         self.emit_dash()
         self.emit_state()
 
-    def fresh_rows(self, max_age: float = 3.0):
+    def fresh_rows(self, max_age: float = 3.0, every: bool = False):
+        """The live row of each port (every: all the rows, the ones of a port that are not live too)."""
         if time.time() - self.refreshed > max_age:
             self.refresh()
-        return self.rows
+        return self.rows if every else self.live
+
+    def pick_live(self, rows):
+        """Table.get on a port of several rows: the row live at the last look, unless it was disabled since."""
+        key = self.live_key.get(rows[0].lport)
+        e = next((x for x in rows if x.key == key), None)
+        if e and (not self.table.is_off(e) or all(self.table.is_off(x) for x in rows)):
+            return e
+        return None
+
+    def row_entry(self, msg: dict, port=None):
+        """The row an op is about: its key (msg row, a DASH line or a line of the table), else the live row of the port."""
+        key = str(msg.get("row") or "")
+        e = self.table.by_key(key) if key else None
+        return e or (self.table.get(port) if port else None)
+
+    def resolve_rows(self, spec, host: str = "") -> Tuple[List[Entry], str]:
+        """The rows a request means (8090, 8090@serena, 8090#2, a row key; host narrows them). Error text when none or
+        when several and the request did not say which."""
+        rows = self.table.find(spec)
+        if host and len(rows) > 1:
+            rows = [e for e in rows if e.host == host] or [e for e in rows if host.lower() in e.host.lower()] or rows
+        if not rows:
+            return [], f"Error: no row {spec} in the table"
+        if len(rows) > 1:
+            return rows, (f"Error: {rows[0].lport} is on {len(rows)} rows: "
+                          + ", ".join(f"{e.label} ({e.host or 'ptrm chooses'} {e.remote}{', disabled' if self.table.is_off(e) else ''})" for e in rows)
+                          + f" — say which one (\"{rows[0].label}\")")
+        return rows, ""
+
+    @staticmethod
+    def serves(r: dict) -> bool:
+        """The port's tunnel is this row's (goes where the row says)."""
+        return core.tunnel_serves(r.get("tunnel"), Entry(r["host"], r["port"], r["remote_ip"], r["remote_port"]))
+
+    def row_on(self, r: dict) -> bool:
+        """Enabled: the row is not disabled and does not name a disabled host (a row ptrm puts on a host moves)."""
+        return not r.get("disabled") and not (r.get("host_off") and not r.get("auto"))
 
     def transitions(self, rows):
-        dis = {r["port"] for r in rows if r.get("disabled")}
+        listed = [r for r in rows if r.get("key")]  # the table's rows (not the unlisted tunnels)
+        by_key = {r["key"]: r for r in listed}
+        dis = {r["key"] for r in listed if r.get("disabled")}
         first = self.disabled_prev is None
-        for port in sorted(dis - (self.disabled_prev or set())):
-            self.on_disabled(port, first)
-        for port in sorted((self.disabled_prev or set()) - dis):
-            if any(r["port"] == port for r in rows):
-                chat(f"▶ {port} enabled again: bringing it up", "Title")
-                self.mem.event("enable", port=port, detail="the row is enabled again")
+        newly = [r for r in listed if r["key"] in dis - (self.disabled_prev or set())]
+        for r in newly:
+            self.on_disabled(r, first)
+        if first and newly:
+            chat(f"🚫 disabled: {', '.join(r['label'] for r in newly)} — I leave {'it' if len(newly) == 1 else 'them'} alone", "Comment")
+        again = [by_key[k] for k in (self.disabled_prev or set()) - dis if k in by_key]
+        for r in again:
+            port = r["port"]
+            self.mem.event("enable", port=port, host=r["host"] or None, detail="the row is enabled again")
+            if r.get("host_off") and not r.get("auto"):
+                chat(f"▶ {r['label']} enabled again, but its host {r['host']} is disabled: I leave it alone (Xh on the host "
+                     "enables it)", "Comment")
+            elif not r.get("active"):
+                chat(f"▶ {r['label']} enabled again", "Title")  # another enabled row holds the port: the conflict says so
+            else:
+                chat(f"▶ {r['label']} enabled again" + (": bringing it up" if self.args.bringup else ""), "Title")
                 if self.args.bringup and port not in self.bringing:
                     self.enqueue_bringup(port, auto=True)
         self.disabled_prev = dis
+        # the live row of a port changed (the one that was live got disabled, or its host): bring up the new one
+        if self.live_prev is not None:
+            told = {r["key"] for r in again}
+            for r in listed:
+                port = r["port"]
+                old = self.live_prev.get(port)
+                if not r.get("active") or not old or old == r["key"] or r["key"] in told or not self.row_on(r):
+                    continue
+                if r["state"] in ("up", "loading", "local"):
+                    chat(f"⇄ {port}: {r['label']} is its live row now ({r['host']} {r['remote_ip']}:{r['remote_port']}), up", "Comment")
+                    continue
+                chat(f"⇄ {port}: {r['label']} is its live row now ({r['host'] or 'ptrm chooses'} "
+                     f"{r['remote_ip']}:{r['remote_port']})" + (": bringing it up" if self.args.bringup else ""), "Title")
+                self.mem.event("live_row", port=port, host=r["host"] or None, remote=f"{r['remote_ip']}:{r['remote_port']}",
+                               detail=f"the live row of {port} is now {r['label']}")
+                if self.args.bringup and port not in self.bringing:
+                    self.enqueue_bringup(port, auto=True)
+        self.live_prev = {r["port"]: r["key"] for r in listed if r.get("active")}
+        # several enabled rows on one port: only one can hold it — said once per set of rows
+        groups: dict = {}
+        for r in listed:
+            if self.row_on(r):
+                groups.setdefault(r["port"], []).append(r)
+        conf = {p: tuple(x["key"] for x in g) for p, g in groups.items() if len(g) > 1}
+        for p, keys in conf.items():
+            if self.conflicts.get(p) == keys:
+                continue
+            g = groups[p]
+            live = next((x for x in g if x.get("active")), g[0])
+            others = [x["label"] for x in g if x is not live]
+            chat(f"💥 {p} is on {len(g)} enabled rows ({', '.join(x['label'] for x in g)}): one port, one tunnel — I keep "
+                 f"{live['label']} ({live['host'] or 'ptrm chooses'} {live['remote_ip']}:{live['remote_port']}"
+                 f"{', it is up' if self.serves(live) else ''}) and leave {', '.join(others)} alone. Disable the "
+                 f"one{'s' if len(others) > 1 else ''} you do not want: X on {'its' if len(others) == 1 else 'each'} row "
+                 f"(===off {others[0]})", "WarningMsg")
+            self.mem.event("conflict", port=p, detail=f"{len(g)} enabled rows: {', '.join(x['label'] for x in g)}; live: {live['label']}")
+        self.conflicts = conf
         for r in rows:
             port, st = r["port"], r["state"]
+            k = r.get("key") or f"unlisted:{port}"
             if r.get("adopt") and r.get("host"):
                 self.mem.assign(port, r["host"], r["remote_port"], "the tunnel open on it at start")
-            old = self.prev.get(port)
+            old = self.prev.get(k)
             pr = r.get("probe") or {}
             if st in ("up", "loading", "down", "stalled") and r.get("tunnel") and port not in self.seen_up \
                     and not (r["tunnel"].get("managed")) and r["state"] != "unlisted":
@@ -497,24 +591,37 @@ class Agent:
                                      how="seen")
             if old is None or old == st:
                 continue
+            if {old, st} <= {"disabled", "conflict"}:
+                continue  # a row that is not live, still not live
             detail = f"{old} → {st}" + (f" · model {pr['model']}" if pr.get("model") else "")
             self.mem.event("state", port=port, host=r["host"], remote=f"{r['remote_ip']}:{r['remote_port']}",
                            service=r.get("service"), ok=st in ("up", "local", "loading"), detail=detail)
-            if st == "off" and old in ("off", "lost") or "disabled" in (st, old):
-                continue  # disabling / enabling says so itself
+            if st == "off" and old in ("off", "lost") or {"disabled", "conflict"} & {st, old}:
+                continue  # disabling / enabling / a conflict says so itself
             hl = {"up": "DiagnosticOk", "local": "DiagnosticOk", "loading": "Comment", "off": "Comment"}.get(st, "WarningMsg")
-            msg = f"{ICON.get(st, '?')} {port} {old} → {st} · {r['host']} {r['remote_ip']}:{r['remote_port']} {r.get('notes') or ''}"
+            msg = f"{ICON.get(st, '?')} {r.get('label') or port} {old} → {st} · {r['host']} {r['remote_ip']}:{r['remote_port']} {r.get('notes') or ''}"
             if st == "down":
                 msg += "\n   the tunnel is up but nothing answers on the host: the service is down there" + (
                     "" if self.args.incidents else " (ask me: \"fix " + str(port) + "\")")
             elif st == "lost" and self.args.heal:
                 msg += "\n   its ssh died; healing (reopening) it"
             chat(msg.rstrip(), hl)
-        self.prev = {r["port"]: r["state"] for r in rows}
+        self.prev = {(r.get("key") or f"unlisted:{r['port']}"): r["state"] for r in rows}
 
-    def on_disabled(self, port: int, first: bool = False):
-        """The row is disabled (in the table, X in DASH, ===off): ptrm stops keeping it — no healing, no bring-up, no
-        incident, no teach. Disabled during the session: the tunnel ptrm keeps on it is closed too."""
+    def on_disabled(self, r: dict, first: bool = False):
+        """The row is disabled (in the table, X in DASH, ===off, or with its host): ptrm stops keeping it — no healing,
+        no bring-up, no incident, no teach. Disabled during the session: the tunnel ptrm keeps on it is closed too.
+        On a port of several rows, only what is this row's: the tunnel if it goes where the row says, the port's healing,
+        incident and teach terminal if the row was the live one."""
+        port, lbl, key = r["port"], r.get("label") or str(r["port"]), r.get("key")
+        quiet = key in self.quiet_off
+        self.quiet_off.discard(key)
+        mine = self.serves(r)
+        if not (r.get("active") or mine or (r.get("dup") or 1) == 1 or self.live_prev and self.live_prev.get(port) == key):
+            if not first and not quiet:
+                chat(f"🚫 {lbl} disabled (not the live row of {port}: nothing to close)", "Comment")
+            self.mem.event("disable", port=port, host=r["host"] or None, detail=f"the row {lbl} is disabled")
+            return
         self.tun.set_want(port, False)
         self.heal.pop(port, None)
         self.bad_since.pop(port, None)
@@ -524,52 +631,89 @@ class Agent:
         if inc:
             inc["ports"].pop(str(port), None)
             if not inc["ports"]:
-                self.dismiss_incident(inc, f"{port} was disabled")
+                self.dismiss_incident(inc, f"{lbl} was disabled")
             else:
                 self.save_incidents()
         if first:
-            chat(f"🚫 {port} is disabled: I leave it alone", "Comment")
             return
         t = self.tun.scan().get(port)
         closed = ""
-        if t and t.get("managed"):
-            r = self.tun.close(port, pid=t["pid"])
-            closed = f"; closed its tunnel (ssh pid {t['pid']})" if r["ok"] else f"; could not close its tunnel: {r.get('err')}"
-        chat(f"🚫 {port} disabled: I no longer bring it up, heal it or open incidents for it{closed}", "WarningMsg")
-        self.mem.event("disable", port=port, detail="the row is disabled" + closed)
+        if t and t.get("managed") and core.tunnel_serves(t, Entry(r["host"], port, r["remote_ip"], r["remote_port"])):
+            res = self.tun.close(port, pid=t["pid"])
+            closed = f"; closed its tunnel (ssh pid {t['pid']})" if res["ok"] else f"; could not close its tunnel: {res.get('err')}"
+            self.refreshed = 0.0  # the next look (a bring-up of the port's next row) sees the port free
+        if not quiet:
+            chat(f"🚫 {lbl} disabled: I no longer bring it up, heal it or open incidents for it{closed}", "WarningMsg")
+        self.mem.event("disable", port=port, host=r["host"] or None, detail=f"the row {lbl} is disabled" + closed)
         self.wake.set()
 
-    def set_disabled(self, port: int, on: bool) -> str:
-        e = self.table.set_disabled(port, on)
-        if not e:
-            return f"Error: no row for {port}"
+    def set_disabled(self, spec, on: bool, host: str = "", key: str = "") -> str:
+        """Disable a row (LOCAL_PORT written ~~port~~) or enable it again. spec: 8090, 8090@serena, 8090#2 (a port on
+        several rows needs to say which, unless only one of them would change); key: the row of a DASH line / table line."""
+        if key:
+            e = self.table.by_key(key)
+            if not e:
+                return f"Error: that row is no longer in the table ({key})"
+        else:
+            rows, err = self.resolve_rows(spec, host)
+            if err and len(rows) > 1:  # only one of them would change (a row of a disabled host cannot be enabled)
+                would = [x for x in rows if x.disabled != bool(on) and (on or not self.table.is_off(Entry(x.host, x.lport, auto_host=x.auto_host)))]
+                if len(would) == 1:
+                    rows, err = would, ""
+            if err:
+                return err
+            e = rows[0]
+        if not on and not e.auto_host and e.host in self.off_hosts:
+            return (f"Error: {e.label}: its host {e.host} is disabled — enable the host (Xh, ===on {e.host}) and the rows "
+                    "disabled with it come back")
+        if e.disabled == bool(on):
+            return f"{e.label} is already {'disabled' if on else 'enabled'}"
+        self.table.set_disabled(e.key, on)
         emit({"t": "req", "id": 0, "op": "reload", "path": self.table.path})
         self.wake.set()
-        return (f"{port} disabled (LOCAL_PORT written ~~{port}~~): ptrm leaves it alone" if on
-                else f"{port} enabled: ptrm brings it up and keeps it")
+        if on:
+            return f"{e.label} disabled (LOCAL_PORT written ~~{e.lport}~~): ptrm leaves it alone"
+        clash = [x.label for x in self.table.rows_of(e.lport) if x.key != e.key and not self.table.is_off(x)]
+        return (f"{e.label} enabled: ptrm brings it up and keeps it" if not clash else
+                f"{e.label} enabled — but {', '.join(clash)} {'is' if len(clash) == 1 else 'are'} enabled too on {e.lport}: "
+                f"one port, one tunnel (💥 conflict); disable the one you do not want")
 
     def set_host_disabled(self, host: str, on: bool, why: str = "") -> str:
         """Xh: ptrm stops using the host — no bring-up, healing, incident, inventory or monitor there, never chosen for
-        a row whose SSH_HOST is empty. Its tunnels kept by ptrm close; the rows ptrm had put there (SSH_HOST empty)
-        move to another host. Enabled again: its rows are brought up."""
+        a row whose SSH_HOST is empty. The rows that name it are disabled with it (~~port~~ in the table); its tunnels
+        kept by ptrm close; the rows ptrm had put there (SSH_HOST empty) move to another host. Enabled again: the rows
+        disabled with it are enabled again and brought up (a row disabled before stays disabled)."""
         host = (host or "").strip()
         if not host:
             return "Error: no host"
         if bool(on) == (host in self.off_hosts):
             return f"{host} is already {'disabled' if on else 'enabled'}"
-        self.mem.set_host_disabled(host, on, why)
         entries = self.table.entries()
         if not on:
+            keys = set(self.mem.host_rows(host))
+            self.mem.set_host_disabled(host, False, why)
             self.off_hosts.discard(host)
+            back = [e for e in entries if e.key in keys and e.disabled and e.host == host and not e.auto_host]
+            if back:
+                self.table.set_disabled([e.key for e in back], False)  # the next look brings them up ("enabled again")
+                emit({"t": "req", "id": 0, "op": "reload", "path": self.table.path})
             ports = [e.lport for e in entries if not e.disabled and ((e.host == host and not e.auto_host)
                                                                     or (e.auto_host and not e.host))]  # + rows with no host yet
+            ports = list(dict.fromkeys(p for p in ports if p not in {e.lport for e in back}))
             if self.args.bringup:
                 for p in ports:
                     if p not in self.bringing:
                         self.enqueue_bringup(p, auto=True)
             self.wake.set()
-            return f"host {host} enabled" + (f": bringing up {', '.join(map(str, ports))}" if ports and self.args.bringup else "")
+            return (f"host {host} enabled" + (f"; its rows {', '.join(e.label for e in back)} enabled again" if back else "")
+                    + (f"; bringing up {', '.join(map(str, ports))}" if ports and self.args.bringup else ""))
+        struck = [e for e in entries if not e.auto_host and e.host == host and not e.disabled]
         self.off_hosts.add(host)
+        self.mem.set_host_disabled(host, True, why, rows=[e.key for e in struck])
+        if struck:
+            self.quiet_off.update(e.key for e in struck)
+            self.table.set_disabled([e.key for e in struck], True)
+            emit({"t": "req", "id": 0, "op": "reload", "path": self.table.path})
         closed, moved = [], []
         for port, t in sorted(self.tun.scan().items()):
             if t["host"] == host and t.get("managed"):
@@ -577,14 +721,17 @@ class Agent:
                 self.heal.pop(port, None)
                 if self.tun.close(port, pid=t["pid"])["ok"]:
                     closed.append(port)
+        if closed:
+            self.refreshed = 0.0
         for e in entries:
             if e.host != host:
                 continue
-            self.tun.set_want(e.lport, False)
-            self.heal.pop(e.lport, None)
-            self.bad_since.pop(e.lport, None)
-            if e.lport in self.teaching:
-                self.stop_teach(e.lport, f"its host {host} was disabled")
+            if self.live_key.get(e.lport, e.key) == e.key:  # the port's live row: its keeping, healing, teach go
+                self.tun.set_want(e.lport, False)
+                self.heal.pop(e.lport, None)
+                self.bad_since.pop(e.lport, None)
+                if e.lport in self.teaching:
+                    self.stop_teach(e.lport, f"its host {host} was disabled")
             if e.auto_host:  # ptrm put it there: another host takes it
                 self.mem.assign(e.lport, None)
                 if not e.disabled and self.args.bringup:
@@ -594,8 +741,25 @@ class Agent:
         if inc:
             self.dismiss_incident(inc, f"the host {host} was disabled")
         self.wake.set()
-        return (f"host {host} disabled: I no longer use it" + (f"; closed {', '.join(map(str, closed))}" if closed else "")
+        return (f"host {host} disabled: I no longer use it"
+                + (f"; disabled its rows {', '.join(e.label for e in struck)} (~~port~~ in the table; enabling the host "
+                   "enables them again)" if struck else "")
+                + (f"; closed {', '.join(map(str, closed))}" if closed else "")
                 + (f"; moving {', '.join(map(str, moved))} to another host" if moved else ""))
+
+    def sync_host_rows(self):
+        """At start: a host disabled before (or the table edited since) still has rows naming it that are not disabled:
+        disable them with it, as Xh does now (kept in the host's record: enabling the host enables them again)."""
+        entries = self.table.entries()
+        for h in sorted(self.off_hosts):
+            rows = [e for e in entries if not e.auto_host and e.host == h and not e.disabled]
+            if not rows:
+                continue
+            self.table.set_disabled([e.key for e in rows], True)
+            self.mem.add_host_rows(h, [e.key for e in rows])
+            chat(f"🚫 host {h} is disabled: its rows {', '.join(e.label for e in rows)} are disabled with it "
+                 "(~~port~~ in the table; enabling the host enables them again)", "Comment")
+            self.mem.event("disable", host=h, detail=f"rows disabled with the host: {', '.join(e.label for e in rows)}")
 
     def heal_tick(self, rows):
         if not self.args.heal:
@@ -647,7 +811,8 @@ class Agent:
 
         rows = self.rows
         c = self.counts()
-        order = ["up", "loading", "local", "down", "stalled", "error", "lost", "busy", "other", "unlisted", "off", "disabled"]
+        order = ["up", "loading", "local", "down", "stalled", "error", "lost", "busy", "other", "unlisted", "conflict",
+                 "off", "disabled"]
         seg(" " + "  ".join(f"{ICON.get(k, '?')} {c[k]} {k}" for k in order if c.get(k)) or " no rows")
         seg(f"   ⟳ {self.args.interval:g}s · {time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())}", "Comment")
         nl()
@@ -658,20 +823,24 @@ class Agent:
         hl_state = {"up": "DiagnosticOk", "local": "DiagnosticOk", "loading": "DiagnosticInfo", "down": "DiagnosticWarn",
                     "stalled": "DiagnosticWarn", "error": "DiagnosticError", "lost": "DiagnosticError",
                     "busy": "DiagnosticError", "other": "DiagnosticWarn", "unlisted": "DiagnosticHint", "off": "Comment",
-                    "disabled": "PtrmDisabled"}
-        marks = []  # for the table's buffer: which LOCAL_PORT is up, which REMOTE_PORT is not LOCAL_PORT
+                    "disabled": "PtrmDisabled", "conflict": "DiagnosticError"}
+        marks = []  # for the table's buffer (in the table's order): which LOCAL_PORT is up, which REMOTE_PORT is not LOCAL_PORT
+        dim = ("off", "disabled", "conflict")
         for r in rows:
-            st = "opening" if r["port"] in self.opening else r["state"]
-            pr = r.get("probe") or {}
-            t = r.get("tunnel")
-            # PORT: dark green bold when up; struck through when the row is disabled
+            live = r.get("active", True)  # on a port of several rows: the live one (the others show no live details)
+            st = "opening" if r["port"] in self.opening and live else r["state"]
+            idle = not live and st in ("disabled", "conflict")
+            pr = {} if idle else r.get("probe") or {}
+            t = None if idle else r.get("tunnel")
+            # PORT: dark green bold when up; struck through when the row (or its host) is disabled
             seg(" ")
-            seg(str(r["port"]), "PtrmPortOff" if r.get("disabled") else "PtrmPortUp" if st == "up" else None)
+            seg(str(r["port"]), "PtrmPortOff" if r.get("disabled") or r.get("host_off") else "PtrmPortUp" if st == "up" else None)
             seg(" " * max(1, 6 - len(str(r["port"]))))
             differs = str(r["remote_port"]) != str(r["port"])
             if st != "unlisted":
-                marks.append({"port": r["port"], "up": st == "up", "differs": differs, "disabled": bool(r.get("disabled")),
-                              "host_off": bool(r.get("host_off"))})
+                marks.append({"port": r["port"], "key": r.get("key"), "up": st == "up", "differs": differs,
+                              "disabled": bool(r.get("disabled")), "host_off": bool(r.get("host_off")),
+                              "conflict": st == "conflict"})
             seg(f"{ICON.get(st, '?')} {st:<9}", hl_state.get(st, "DiagnosticInfo"))
             if r.get("auto"):
                 seg(f"{clip(('~' + r['host']) if r['host'] else '(ptrm chooses)', wh):<{wh + 1}}", "DiagnosticHint")
@@ -679,10 +848,10 @@ class Agent:
                 seg(clip(r["host"], wh), "PtrmPortOff")
                 seg(" " * (wh + 1 - len(clip(r["host"], wh))))
             else:
-                seg(f"{clip(r['host'], wh):<{wh + 1}}", "Comment" if st in ("off", "disabled") else None)
+                seg(f"{clip(r['host'], wh):<{wh + 1}}", "Comment" if st in dim else None)
             # REMOTE: the port in dark orange bold when it is not the local port
-            seg(f"{r['remote_ip']}:", "Comment" if st in ("off", "disabled") else None)
-            seg(str(r["remote_port"]), "PtrmPortDiff" if differs else ("Comment" if st in ("off", "disabled") else None))
+            seg(f"{r['remote_ip']}:", "Comment" if st in dim else None)
+            seg(str(r["remote_port"]), "PtrmPortDiff" if differs else ("Comment" if st in dim else None))
             seg(" " * max(1, 15 - len(r["remote_ip"]) - len(str(r["remote_port"]))))
             svc = r.get("notes") or ("(not in the table)" if st == "unlisted" else "")
             mm = ""
@@ -690,9 +859,11 @@ class Agent:
                 e_ = Entry(r["host"], r["port"], notes=r.get("notes") or "")
                 mm = self.model_mismatch(e_, pr["model"])
                 svc = f"{r.get('notes') or svc} {'≠' if mm else '▸'} {pr['model']}"
-            seg(f"{clip(svc, 33):<34}", "Comment" if st in ("off", "disabled") else "WarningMsg" if mm else "String")
+            seg(f"{clip(svc, 33):<34}", "Comment" if st in dim else "WarningMsg" if mm else "String")
             via = ""
-            if r["port"] in self.teaching:
+            if idle:
+                via = "(not live)"
+            elif r["port"] in self.teaching:
                 via = "(teaching)"
             elif r["port"] in self.bringing:
                 via = "(bringing up)"
@@ -707,7 +878,7 @@ class Agent:
             seg(f"{via:<14}", "Comment")
             if pr.get("ms") is not None and st in ("up", "loading", "local"):
                 seg(f"{pr['ms']}")
-            nl({"port": r["port"], "host": r["host"]})
+            nl({"port": r["port"], "host": r["host"], "row": r.get("key")})
         seg(" * opened elsewhere · ~host ptrm's choice · ≠ not the NOTES model · ", "Comment")
         seg("8080", "PtrmPortUp")
         seg(" up · :", "Comment")
@@ -715,6 +886,8 @@ class Agent:
         seg(" ≠ PORT · ", "Comment")
         seg("8080", "PtrmPortOff")
         seg(" disabled (X)", "Comment")
+        if any(r["state"] == "conflict" for r in rows):
+            seg(" · 💥 the port is on several enabled rows: X the ones you do not want", "DiagnosticError")
         nl()
         if self.incidents:
             nl()
@@ -1366,7 +1539,7 @@ class Agent:
         try:
             res = self.bring_up(port, auto=auto)
             e = self.table.get(port)
-            if e and e.host and res not in ("host down", "no host", "not in the table", "busy", "other", "host disabled"):
+            if e and e.host and res not in ("host down", "no host", "not in the table", "busy", "other", "host disabled", "disabled"):
                 self.host_monitor(e.host)
         except Cancelled:
             chat(f"  ✖ bring-up of {port} cancelled", "WarningMsg")
@@ -1382,15 +1555,18 @@ class Agent:
         """The row's service at localhost:<port>: choose the host (SSH_HOST empty), know the host (inventory), open the
         tunnel, start the service from what NOTES recalls (a recipe, a taught procedure), else ask the user in a
         teach terminal. Every step is kept (port profile, case)."""
+        rows = self.fresh_rows(2)  # first: it tells which row of a port on several rows is the live one
         e = self.table.get(port)
         if not e:
             return "not in the table"
-        rows = self.fresh_rows(2)
         r = next((x for x in rows if x["port"] == port), {})
         st, pr = r.get("state"), r.get("probe") or {}
-        what = f"{port} {e.notes or '(no NOTES)'}"
+        what = f"{e.label} {e.notes or '(no NOTES)'}"
         if e.disabled:
-            chat(f"🚫 {port} is disabled: bringing it up because you asked; I do not keep it (===on {port} enables it)", "Comment")
+            if auto:  # every row of the port is disabled
+                chat(f"🚫 {e.label} is disabled: I leave it alone", "Comment")
+                return "disabled"
+            chat(f"🚫 {e.label} is disabled: bringing it up because you asked; I do not keep it (===on {e.label} enables it)", "Comment")
         if e.host and e.host in self.off_hosts and not e.auto_host:
             if auto:
                 chat(f"🚫 {port}: its host {e.host} is disabled: I leave it alone (Xh on the host enables it)", "Comment")
@@ -1751,6 +1927,9 @@ class Agent:
         out = []
         if r:
             out.append(core.row_line(r))
+            for x in self.rows:  # the other rows of the port (alternatives: not live)
+                if x["port"] == port and x.get("key") and x.get("key") != r.get("key"):
+                    out.append("  also " + core.row_line(x))
         else:
             out.append(f"{port}: not in the table ({self.table.path})")
         pr = core.probe(port, e.kind if e else "", self.args.probe_timeout)
@@ -1917,13 +2096,15 @@ class Agent:
         if text.startswith("===off") or text.startswith("===on"):
             on = text.startswith("===off")
             arg = text[6 if on else 5:].strip()
-            if arg and not arg.isdigit():  # a host
+            if arg and not re.match(r"^~*\d{2,5}~*(\s*[@#].*)?$", arg):  # a host (8090, 8090@serena, 8090#2: a row)
                 return chat(("🚫 " if on else "▶ ") + self.set_host_disabled(arg, on, "===off" if on else ""), "Comment")
-            if not arg.isdigit():
-                dis = [e.lport for e in self.table.entries() if e.disabled]
-                return chat(f"  disabled rows: {', '.join(map(str, dis)) or 'none'} · disabled hosts: "
-                            f"{', '.join(sorted(self.off_hosts)) or 'none'} (===off <port|host> disables, ===on enables)", "Comment")
-            return chat("  " + self.set_disabled(int(arg), on), "Comment")
+            if not arg:
+                dis = [e.label for e in self.table.entries() if e.disabled]
+                return chat(f"  disabled rows: {', '.join(dis) or 'none'} · disabled hosts: "
+                            f"{', '.join(sorted(self.off_hosts)) or 'none'} (===off <port|port@host|host> disables, ===on "
+                            "enables)", "Comment")
+            res = self.set_disabled(arg, on)
+            return chat("  " + res, "ErrorMsg" if res.startswith("Error") else "Comment")
         if text.startswith("===s"):
             q = text[4:].strip()
             hits = self.mem.recall(q, 10) if q else []
@@ -1946,7 +2127,7 @@ class Agent:
                                   for p, t in self.teaching.items()) or "  no teach terminal open (===t <port> opens one)", "Comment")
         if text.startswith("===b"):
             arg = text[4:].strip()
-            ports = [int(arg)] if arg.isdigit() else [e.lport for e in self.table.entries() if not e.disabled]
+            ports = [int(arg)] if arg.isdigit() else list(dict.fromkeys(e.lport for e in self.table.entries() if not self.table.is_off(e)))
             for p in ports:
                 self.enqueue_bringup(p, auto=not arg.isdigit())
             return chat(f"  ⏫ bringing up {', '.join(map(str, ports))}", "Comment")
@@ -2014,19 +2195,27 @@ class Agent:
             return
         if op == "disable_host":
             if not host and port:
-                e = self.table.get(port)
+                e = self.row_entry(msg, port)
                 host = e.host if e else None
             if not host:
                 return chat("  ✖ disable host: no host on this line", "ErrorMsg")
             on = (host not in self.off_hosts) if msg.get("on") is None else bool(msg.get("on"))
             res = self.set_host_disabled(host, on, "Xh in DASH" if on else "")
             return chat(("🚫 " if on else "▶ ") + res, "WarningMsg" if on else "Title")
-        if op == "disable":
-            e = self.table.get(port) if port else None
-            if not e:
+        if op == "disable":  # X / :PtrmDisable / :PtrmEnable: the row of the line (its key), else the port's rows
+            e = self.row_entry(msg, port) if msg.get("row") else None
+            if not e and not port:
                 return chat("  ✖ disable: no row on this line", "ErrorMsg")
-            on = (not e.disabled) if msg.get("on") is None else bool(msg.get("on"))
-            return chat("  " + self.set_disabled(port, on), "Comment")
+            if e:
+                on = (not e.disabled) if msg.get("on") is None else bool(msg.get("on"))
+                res = self.set_disabled(e.lport, on, key=e.key)
+            else:
+                rows = self.table.rows_of(port)
+                if not rows:
+                    return chat(f"  ✖ disable: no row for {port}", "ErrorMsg")
+                on = (not rows[0].disabled) if msg.get("on") is None else bool(msg.get("on"))
+                res = self.set_disabled(str(port), on, host=host or "")
+            return chat("  " + res, "ErrorMsg" if res.startswith("Error") else "Comment")
         if op == "stats" and host == "hosts":  # a monitor on each host of the table, once ptrm reaches it
             self.stats_hosts = True
             for r in list(self.rows):  # the ones reached already
@@ -2035,7 +2224,7 @@ class Agent:
             return
         if op == "term":  # t in DASH: a shell on the host in STATS, to type commands there
             if not host and port:
-                e = self.table.get(port)
+                e = self.row_entry(msg, port)
                 host = e.host if e else None
             if not host:
                 return chat("  ✖ terminal: no host on this line (SSH_HOST empty and none chosen yet)", "ErrorMsg")
@@ -2061,6 +2250,11 @@ class Agent:
             e = self.table.get(port) if port else None
             if not e:
                 return chat(f"  ✖ {op}: no row on this line", "ErrorMsg")
+            r = self.row_entry(msg, port)
+            if r and r.key != e.key:  # B / T on a row of the port that is not its live one
+                return chat(f"  ✖ {op}: {r.label} is not the live row of {port} ({e.label} is) — "
+                            + ("enable it and disable the others" if self.table.is_off(r) else "disable the other enabled rows")
+                            + f" first, or o opens {r.label} by hand", "ErrorMsg")
             if op == "bringup":
                 return self.enqueue_bringup(port)
             if not e.host:
@@ -2078,14 +2272,14 @@ class Agent:
                 for p in inc["ports"]:
                     self.heal.pop(int(p), None)
                 return self.enqueue_incident(inc)
-            e = self.table.get(port) if port else None
+            e = self.row_entry(msg, port) if port else None
             host = host or (e.host if e else None)
             if not host:
                 return chat("  ✖ no host on this line", "ErrorMsg")
             chat(f"» diagnose {host}" + (f" (port {port} → {e.rport})" if e else "") + " …", "Comment")
             return chat(indent(self.diagnose_text(host, e.rport if e else None, e.kind if e else "", port if e else None)), "Comment")
         if op in ("discover", "reach") and not host and port:
-            e = self.table.get(port)
+            e = self.row_entry(msg, port)
             host = e.host if e else None
         if op in ("discover", "reach"):
             if not host:
@@ -2116,11 +2310,11 @@ class Agent:
         if op == "check":
             chat(f"» check {port} …", "Comment")
             return chat(indent(self.check(port)), "Comment")
-        e = self.table.get(port)
+        e = self.row_entry(msg, port)  # o / R on a row: that row, even when it is not the port's live one (by hand)
         if op in ("open", "reopen") and not e:
             return chat(f"  ✖ {port} is not in the table ({self.table.path})", "ErrorMsg")
         if op == "open":
-            chat(f"» open {port} → {e.host} {e.remote} …", "Comment")
+            chat(f"» open {e.label} → {e.host} {e.remote} …", "Comment")
             out = self.open_entry(e)
         elif op == "close":
             out = self.close_entry(port, asked=True)
@@ -2232,7 +2426,7 @@ class Agent:
                 self.iface.set_state(self.iface.idle_state())
 
     def context_block(self, text, origin, ctx) -> str:
-        rows = self.fresh_rows(self.args.interval)
+        rows = self.fresh_rows(self.args.interval, every=True)
         parts = [f"[TODAY] {utc_now()} (UTC)",
                  f"[THIS MACHINE] {socket.gethostname()} · the table: {self.table.path}",
                  "[TABLE] port · state · host · remote · notes  [live details]\n"
@@ -2267,7 +2461,9 @@ class Agent:
                                   ("dash_port", "the row selected in DASH")):
                     p = as_port(ctx.get(key))
                     if p:
-                        row = next((x for x in rows if x["port"] == p), None)
+                        rk = ctx.get("row" if key == "port" else "dash_row")
+                        row = next((x for x in rows if rk and x.get("key") == rk), None) \
+                            or next((x for x in rows if x["port"] == p and x.get("active", True)), None)
                         pos += f"\n  {what} (\"this\", \"here\"): " + (core.row_line(row) if row else str(p))
                 parts.append(pos)
             if self.recent:
@@ -2385,7 +2581,7 @@ class Agent:
         port = as_port(a.get("port"))
 
         if kind == "status":
-            rows = self.fresh_rows(0)
+            rows = self.fresh_rows(0, every=True)
             return "\n".join(core.row_line(r) for r in rows) or "(the table has no rows)"
         if kind == "check":
             if not port:
@@ -2419,7 +2615,23 @@ class Agent:
         if kind == "set_entry":
             if not port:
                 return "Error: set_entry needs \"port\" (the local port)"
-            old = self.table.get(port)
+            new = bool(a.get("new"))  # another row for a port that has one (an alternative: give it disabled true)
+            same = self.table.rows_of(port)
+            old = None
+            if a.get("row"):
+                rows, err = self.resolve_rows(a.get("row"))
+                if err:
+                    return err
+                old = rows[0]
+            elif len(same) > 1 and not new:
+                h = str(a.get("host") or "").strip()
+                pick = [x for x in same if h and x.host == h]
+                if len(pick) != 1:
+                    return (f"Error: {port} is on {len(same)} rows ({', '.join(x.label for x in same)}): say which one with "
+                            f"\"row\":\"{same[0].label}\", or \"new\":true to add another")
+                old = pick[0]
+            elif same and not new:
+                old = same[0]
             host = str(a.get("host") if a.get("host") is not None else ("" if not old or old.auto_host else old.host)).strip()
             rport = as_port(a.get("remote_port")) or (old.rport if old and not old.auto_rport else None)
             notes = str(a["notes"]).strip() if a.get("notes") is not None else (old.notes if old else "")
@@ -2429,15 +2641,19 @@ class Agent:
                       disabled=bool(a["disabled"]) if a.get("disabled") is not None else bool(old and old.disabled))
             if old and old.auto_host and host:
                 self.mem.assign(port, None)
-            self.table.upsert(e)
+            self.table.upsert(e, key=old.key if old else "", new=not old)
             self.mem.event("table", port=port, host=host, remote=e.remote, service=e.service,
                            detail=("changed: " + " | ".join(old.cells()) if old else "added"))
             emit({"t": "req", "id": 0, "op": "reload", "path": self.table.path})
             self.wake.set()
             t = self.tun.scan().get(port)
             note = ""
-            if t and (t["host"], int(t["rport"])) != (e.host, e.rport):
+            if t and (t["host"], int(t["rport"])) != (e.host, e.rport) and not e.disabled:
                 note = f"\nthe live tunnel still goes to {t['host']} {t['rip']}:{t['rport']}: reopen {port} to apply"
+            clash = [x for x in self.table.rows_of(port) if not self.table.is_off(x)]
+            if len(clash) > 1:
+                note += (f"\n{port} is now on {len(clash)} enabled rows ({', '.join(x.label for x in clash)}): one port, one "
+                         "tunnel — disable the ones that should not hold it")
             return ("changed" if old else "added") + f" row: {' | '.join(e.cells())}" + note
         if kind in ("disable_host", "enable_host"):
             host = self.host_arg(a)
@@ -2445,13 +2661,17 @@ class Agent:
                 return f"Error: {kind} needs \"host\""
             return self.set_host_disabled(host, kind == "disable_host", str(a.get("reason") or "asked"))
         if kind in ("disable", "enable"):
-            if not port:
-                return f"Error: {kind} needs \"port\""
-            return self.set_disabled(port, kind == "disable")
+            if not port and not a.get("row"):
+                return f"Error: {kind} needs \"port\" (and \"row\" or \"host\" when the port is on several rows)"
+            return self.set_disabled(str(a.get("row") or port), kind == "disable", host=str(a.get("host") or "").strip())
         if kind == "remove_entry":
-            if not port:
+            if not port and not a.get("row"):
                 return "Error: remove_entry needs \"port\""
-            old = self.table.remove(port)
+            rows, err = self.resolve_rows(str(a.get("row") or port), str(a.get("host") or "").strip())
+            if err:
+                return err
+            port = rows[0].lport
+            old = self.table.remove(port, key=rows[0].key)
             if not old:
                 return f"Error: no row for {port}"
             self.mem.event("table", port=port, host=old.host, remote=old.remote, service=old.service,
@@ -2812,7 +3032,9 @@ HELP_TEXT = """ptrm — port-remote: services on remote hosts at ports of this m
   ===i open incidents (their diagnosis and checklist)   ===i x <id> close one   ===d <what you did> tell ptrm, recheck now
   ===b [port] bring up a row (all rows without a port)   ===t list teach terminals · ===t <port> open one · ===t x <port> close
   ===off <port> disable a row (ptrm leaves it alone; ~~port~~ in the table) · ===on <port> enable it   ===T LLM thinking on/off
-  ===off <host> disable a host (ptrm stops using it) · ===on <host> enable it · ===off alone lists what is disabled
+        a port on several rows: ===off 8090@serena (or 8090#2) — one port holds one tunnel: keep one of them enabled
+  ===off <host> disable a host and the rows naming it (ptrm stops using it) · ===on <host> enable it and those rows again
+        · ===off alone lists what is disabled
   ===a auto-approve (remote/local commands, launches, editor)   ===x cancel the running task
   ===n network   ===nj [name] [purpose] join   ===nl leave   ===ns <text> say   ===nw who
   DASH: <CR> check (an INCIDENTS line: its details) · o open · x close · R reopen · B bring up · T teach · D diagnose · X disable /
@@ -2935,16 +3157,17 @@ def main():
         chat(f"   memory moved into the per-client folder {agent.mem.root} ({', '.join(agent.mem.migrated)})", "Comment")
     if agent.mem.peers():
         chat(f"   also reading the memory of {', '.join(os.path.basename(p) for p in agent.mem.peers())}", "Comment")
+    agent.sync_host_rows()  # a disabled host's rows are disabled with it (~~port~~), also for a host disabled before
     if ARGS.bringup:  # the table is what the user wants at those ports: bring every row up, in its order
         rows = [e for e in agent.table.entries() if not e.disabled]  # a disabled row is left alone
         off = [e for e in rows if not e.auto_host and e.host in agent.off_hosts]  # … and a row on a disabled host
         for h in sorted({e.host for e in off}):
-            chat(f"🚫 host {h} is disabled: I leave {', '.join(str(e.lport) for e in off if e.host == h)} alone", "Comment")
-        rows = [e for e in rows if e not in off]
-        if rows:
-            chat(f"⏫ bringing up the table: {', '.join(str(e.lport) for e in rows)}", "Title")
-        for e in rows:
-            agent.enqueue_bringup(e.lport, auto=True)
+            chat(f"🚫 host {h} is disabled: I leave {', '.join(e.label for e in off if e.host == h)} alone", "Comment")
+        ports = list(dict.fromkeys(e.lport for e in rows if not any(e is x for x in off)))  # a port of several rows: once
+        if ports:
+            chat(f"⏫ bringing up the table: {', '.join(map(str, ports))}", "Title")
+        for p in ports:
+            agent.enqueue_bringup(p, auto=True)
     threading.Thread(target=agent.worker, daemon=True).start()
     threading.Thread(target=agent.op_worker, daemon=True).start()
     threading.Thread(target=agent.watcher, daemon=True).start()

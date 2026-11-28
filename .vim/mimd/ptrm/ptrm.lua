@@ -32,7 +32,9 @@
 --   :PtrmBringup [port]  bring the row up (choose a host, open, launch what NOTES recalls, else teach)
 --   :PtrmTeach [port]    open a terminal on the row's host in STATS to show ptrm how to start the service
 --   :PtrmDisable [port]  disable the row (LOCAL_PORT written ~~port~~): ptrm leaves it alone · :PtrmEnable [port]
---   :PtrmDisableHost [host]   ptrm stops using the host (Xh in DASH) · :PtrmEnableHost [host]
+--                        (the row under the cursor; a port on several rows: 8090@serena or 8090#2)
+--   :PtrmDisableHost [host]   ptrm stops using the host and disables the rows naming it (Xh in DASH) ·
+--                        :PtrmEnableHost [host] enables it and those rows again
 --   :PtrmStats [host] [tool]   a monitor terminal in STATS (no host: this machine; tool: top htop btop nvtop macmon gpu)
 --   :PtrmTerm [host]     a shell on the host in STATS to type commands there (the row under the cursor; 'local')
 --   :PtrmTable           edit the table (ptrm.md)
@@ -219,6 +221,16 @@ end
 local function row_port(line) -- the LOCAL_PORT of a table line (also ~~8090~~, #8090, 8090 disabled)
   local cell = (line or ""):match("^%s*|[^|]*|([^|]*)|")
   return cell and tonumber(cell:match("^[%s~#!%-]*(%d+)")) or nil
+end
+
+--- The key of a table line, as ptrm_core.row_key builds it: LOCAL_PORT|SSH_HOST|REMOTE_IP|REMOTE_PORT (the cells as
+--- written, trimmed). It tells apart the rows that share a LOCAL_PORT.
+local function row_key(line)
+  local port = row_port(line)
+  if not port then return nil end
+  local c = {}
+  for cell in (line:match("^%s*|(.*)$") or ""):gmatch("([^|]*)|") do c[#c + 1] = vim.trim(cell) end
+  return string.format("%d|%s|%s|%s", port, c[1] or "", c[3] or "", c[4] or "")
 end
 
 -- ---------------------------------------------------------------- buffers
@@ -744,12 +756,17 @@ end
 local function mark_table(path, marks)
   if not path or path == vim.NIL then return end
   local full = fn.fnamemodify(tostring(path), ":p")
-  local by = {}
-  for _, m in ipairs(marks or {}) do by[tonumber(m.port)] = m end
+  local by, by_key = {}, {} -- a row by its key, else by its port (only a port on one row: an edited line)
+  for _, m in ipairs(marks or {}) do
+    if m.key and m.key ~= vim.NIL then by_key[m.key] = m end
+    local p = tonumber(m.port)
+    by[p] = by[p] == nil and m or false
+  end
   for _, b in ipairs(api.nvim_list_bufs()) do
     if api.nvim_buf_is_loaded(b) and api.nvim_buf_get_name(b) ~= "" and fn.fnamemodify(api.nvim_buf_get_name(b), ":p") == full then
       api.nvim_buf_clear_namespace(b, NS_TABLE, 0, -1)
       local in_table = false
+      local seen = {} -- row keys met so far: an exact copy of a row gets #n, as in ptrm_core
       for i, line in ipairs(api.nvim_buf_get_lines(b, 0, -1, false)) do
         if not line:match("^%s*|") then
           in_table = false
@@ -763,7 +780,15 @@ local function mark_table(path, marks)
           end
           local function text(ci) return cells[ci] and line:sub(cells[ci][1], cells[ci][2]) or "" end
           if vim.trim(text(1)):upper() == "SSH_HOST" then in_table = true end
-          local m = in_table and by[tonumber(text(2):match("^[%s~#!%-]*(%d+)") or "")]
+          local m
+          if in_table then
+            local k = row_key(line)
+            if k then
+              seen[k] = (seen[k] or 0) + 1
+              if seen[k] > 1 then k = k .. "#" .. seen[k] end
+            end
+            m = (k and by_key[k]) or by[tonumber(text(2):match("^[%s~#!%-]*(%d+)") or "")] or nil
+          end
           local function paint(ci, group)
             local t = text(ci)
             local a = t:find("%S")
@@ -775,7 +800,8 @@ local function mark_table(path, marks)
           end
           if m then
             if m.host_off then paint(1, "PtrmPortOff") end -- its host is disabled (Xh)
-            if m.disabled then paint(2, "PtrmPortOff") elseif m.up then paint(2, "PtrmPortUp") end
+            if m.disabled or m.host_off then paint(2, "PtrmPortOff") elseif m.up then paint(2, "PtrmPortUp")
+            elseif m.conflict then paint(2, "DiagnosticError") end -- another enabled row has the port
             if m.differs and text(4):match("%d") then paint(4, "PtrmPortDiff") end
           end
         end
@@ -933,8 +959,12 @@ local function context(win)
     ctx.buffer = api.nvim_buf_get_name(buf)
     ctx.line = api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
     ctx.port = row_port(ctx.line)
+    ctx.row = row_key(ctx.line)
   end
-  if S and S.dash_sel and S.dash_sel.port then ctx.dash_port = S.dash_sel.port end
+  if S and S.dash_sel and S.dash_sel.port then
+    ctx.dash_port = S.dash_sel.port
+    ctx.dash_row = S.dash_sel.row
+  end
   return ctx
 end
 
@@ -1081,7 +1111,7 @@ function M._dash_keys(b)
       if not r then return notify("no port or host on this line") end
       if need == "port" and not r.port then return notify("no port on this line") end
       if need == "host" and not r.host then return notify("no host on this line") end
-      send({ t = "op", op = name, port = r.port, host = r.host })
+      send({ t = "op", op = name, port = r.port, host = r.host, row = r.row })
     end
   end
   vim.keymap.set("n", "<CR>", function()
@@ -1098,7 +1128,7 @@ function M._dash_keys(b)
   vim.keymap.set("n", "X", function()
     local r = dash_row()
     if not r then return notify("no port or host on this line") end
-    if r.port then return send({ t = "op", op = "disable", port = r.port }) end
+    if r.port then return send({ t = "op", op = "disable", port = r.port, row = r.row }) end
     send({ t = "op", op = "disable_host", host = r.host })
   end, ow)
   vim.keymap.set("n", "Xh", function()
@@ -1296,18 +1326,25 @@ end
 --- or DASH), else ask.
 function M.port_op(op, port, extra)
   local p = tonumber(port)
+  local row -- the row's key: a port on several rows names one of them
+  if not p and op == "disable" and (port or ""):match("^%s*%d+%s*[@#]") then -- :PtrmDisable 8090@serena / 8090#2
+    if ensure_started() then
+      send({ t = "input", text = ((extra or {}).on == false and "===on " or "===off ") .. vim.trim(port) })
+    end
+    return
+  end
   if not p then
     if S and S.bufs and api.nvim_get_current_buf() == S.bufs.dash then
       local r = dash_row()
-      p = r and r.port
+      p, row = r and r.port, r and r.row
     else
-      p = row_port(api.nvim_get_current_line())
+      p, row = row_port(api.nvim_get_current_line()), row_key(api.nvim_get_current_line())
     end
   end
   local function go(v)
     v = tonumber(v)
     if not v then return end
-    if ensure_started() then send(vim.tbl_extend("force", { t = "op", op = op, port = v }, extra or {})) end
+    if ensure_started() then send(vim.tbl_extend("force", { t = "op", op = op, port = v, row = row }, extra or {})) end
   end
   if p then return go(p) end
   vim.ui.input({ prompt = "ptrm: " .. op .. " which local port? " }, go)
