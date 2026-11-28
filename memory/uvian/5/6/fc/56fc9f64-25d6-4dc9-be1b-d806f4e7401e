@@ -1,0 +1,95 @@
+# TASK: update artefacts from github
+
+How to bump artefact packages downloaded from GitHub releases to the latest release, using `~/echo-home/.function/artefact*`
+
+## 1. Instructions
+- Complete part or full of DAG (defined by pseudo makefile, do not run with `make` tool) to meet user intent
+- `cd <inventory_path>` first; run every command from there
+- One package at a time: finish its chain (down to check_sum) before starting the next package
+- If a target fails, stop that package and report it; do not run its parent targets
+- Run `deploy` only if the user asked to install. Never `git commit` unless asked
+- `context overriding: ...` in output is normal: the global script hands over to the inventory's own `.function/<script>`
+- Do not use `artefact-get` (empty file); use `artefact-geti`
+
+## 2. Inventory Directory
+
+| OS Context | Path                            |
+| ---------- | ------------------------------- |
+| Windows    | `~/echo-home/windows`           |
+| Mac OS     | `~/echo-home/workstation/macos` |
+| Linux      | `~/echo-home`                   |
+
+- Entry in `.properd/artefacts.yaml`: `<package>: [<version>, "<url>", {"suffix": "<ext>"}]`
+- Downloaded file: `artefacts/<package>-<version>.<suffix>`
+
+## 3. Workflow
+
+```Makefile
+list_github:
+    # Description: list packages whose URL is on GitHub
+    # Command: `yq -r 'to_entries[] | select((.value[1] // "") | test("github.com/")) | .key + " " + (.value[0]|tostring) + " " + .value[1]' .properd/artefacts.yaml`
+    # Output: <package> <old_version> <old_url> ; <owner>/<repo> = 4th and 5th `/` fields of <old_url>
+
+latest_release: list_github
+    # Description: get latest release tag
+    # Command: `curl -s https://api.github.com/repos/<owner>/<repo>/releases/latest | jq -r .tag_name`
+    # Output: <tag> ; <new_version> = <tag> without leading `v`/`V` or `<name>-` (v2.2.1 -> 2.2.1, jq-1.8.1 -> 1.8.1)
+    # Success: <new_version> differs from <old_version>. Equal = up to date, stop this package
+    # Failure: `null` or `rate limit` in output
+
+asset_url: latest_release
+    # Description: find the new release file for the same OS/arch
+    # Input: <new_file> = file name of <old_url> with <old_version> replaced by <new_version>
+    # Command: `curl -s https://api.github.com/repos/<owner>/<repo>/releases/latest | jq -r '.assets[] | select(.name=="<new_file>") | .browser_download_url'`
+    # Output: <new_url>
+    # Failure: empty output = asset renamed. Show names with `jq -r '.assets[].name'` and ask user which one
+    # Note: URL like `.../archive/refs/tags/<tag>.tar.gz` (llama_cpp) has no asset; <new_url> = same URL with new tag
+
+update_version: asset_url
+    # Description: write new version into inventory
+    # Command: `bash ~/echo-home/.function/artefact-version <package> <new_version>`
+    # Success: `yq -r '.["<package>"]' .properd/artefacts.yaml` shows <new_version> and <new_url>
+    # Failure: URL differs from <new_url> (artefact-version adds `v` and edits every x.y.z in the URL), then run fix_url
+    # Note: Mac OS prints `sed: ... invalid command code` and no `Updated`; ignore it, check the yaml instead
+
+fix_url: update_version
+    # Description: set the exact URL
+    # Command: `yq -i '.["<package>"][1] = "<new_url>"' .properd/artefacts.yaml`
+
+check_url: update_version
+    # Description: confirm the inventory URL is downloadable
+    # Command: `curl -sIL -o /dev/null -w '%{http_code}\n' "$(yq -r '.["<package>"][1]' .properd/artefacts.yaml)"`
+    # Success: `200`
+    # Failure: `404`, then run fix_url
+
+download: check_url
+    # Description: download package
+    # Command: `~/echo-home/.function/artefact-geti <package>`
+    # Success: `file artefacts/<package>-<new_version>.*` shows archive/executable data
+    # Failure: `ASCII text` or `HTML` (a saved `Not Found` page): delete that file, redo asset_url
+    # Retry: once only
+
+register_checksum: download
+    # Description: append sha256 of the new file to `.properd/artefact.sha256sum`
+    # Command: `~/echo-home/.function/artefact-256sum <package>`
+    # Success: `[Entry appended] <hash>  ./<package>-<new_version>.<suffix>`
+    # Failure: entry names another file (it takes the newest `<package>*`, e.g. `opencode-desktop` for `opencode`): redo download, then this
+
+check_sum: register_checksum
+    # Description: verify package integrity
+    # Command: `~/echo-home/.function/artefacts <package>`
+    # Success: line `./<package>-<new_version>.<suffix>: OK`
+    # Note: `FAILED open or read` for old versions or other packages with the same prefix is normal, so is exit code 1
+
+deploy: check_sum
+    # Description: install package (only if user asked)
+    # Input: `artefacts/.function/ready/<package>` must exist, else report "no ready script"
+    # Command: `~/echo-home/.function/artefact-readi <package>`
+    # Success: no error in output
+
+report: check_sum
+    # Description: show inventory changes to the user
+    # Command: `git diff -- .properd/`
+    # Output: per package: <old_version> -> <new_version>, check_sum OK/FAILED, deployed yes/no
+    # Note: on Mac OS the first `yq -i` rewrites spacing of every line in artefacts.yaml; expected
+```
