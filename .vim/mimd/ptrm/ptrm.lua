@@ -99,33 +99,53 @@ local COLOR = { chat = "Main", log = "Llm", iface = "Iface" } -- Ptrm<COLOR>Bar 
 local S -- session; nil when not running
 
 -- Pane headers: a badge and a strip per pane. PTRM in gruvbox's green (links up), DASH in its aqua, STATS in its
--- yellow, LLM in its blue (as in hbmx/knbg/disp), IFACE in its purple.
--- Override with :hi PtrmPrompt … / PtrmMainBar / PtrmMainBadge / PtrmDashBadge / PtrmStatsBar … (defaults, re-applied
--- after a colorscheme change).
+-- yellow, LLM in its blue (as in hbmx/knbg/disp), IFACE in its purple. As chips (as gml8's): Badge · Mid (a shade
+-- between the badge and the bar) · Dark (inverted colours on a dark background: the bar's in a light theme, the
+-- badge's in a dark one) · then the Bar to the window's edge.
+-- Override with :hi PtrmPrompt … / PtrmMainBar / PtrmMainBadge / PtrmMainMid / PtrmMainDark / PtrmDashBadge /
+-- PtrmStatsBar … (defaults, re-applied after a colorscheme change).
 local function set_hl()
   local d = function(name, spec) spec.default = true; api.nvim_set_hl(0, name, spec) end
   local light = vim.o.background == "light"
   local P = light and {
-    Main = { bar = "#e6e9c0", fg = "#3c3a0a", badge = "#79740e", on = "#fbf1c7", cbar = 230, cfg = 58, cb = 100, con = 230 },
-    Llm = { bar = "#cadbea", badge = "#076678", on = "#fbf1c7", cbar = 153, cb = 24, con = 230 },
-    Iface = { bar = "#e7cfdc", badge = "#8f3f71", on = "#fbf1c7", cbar = 225, cb = 96, con = 230 },
-    Dash = { bar = "#d5e6d3", fg = "#1d3b2a", badge = "#427b58", on = "#fbf1c7", cbar = 194, cfg = 22, cb = 29, con = 230 },
-    Stats = { bar = "#f2e5bc", fg = "#5a4209", badge = "#b57614", on = "#fbf1c7", cbar = 230, cfg = 94, cb = 136, con = 230 },
-    StatsOff = { bar = "#ebdbb2", fg = "#7c6f64", badge = "#928374", on = "#fbf1c7", cbar = 223, cfg = 243, cb = 245, con = 230 },
+    Main = { bar = "#e6e9c0", fg = "#3c3a0a", badge = "#79740e", on = "#fbf1c7", cbar = 230, cfg = 58, cb = 100, con = 230,
+      mid = "#baba79", mfg = "#2a2806", cmid = 144, cmfg = 58 },
+    Llm = { bar = "#cadbea", fg = "#0b2e3a", badge = "#076678", on = "#fbf1c7", cbar = 153, cfg = 23, cb = 24, con = 230,
+      mid = "#7cacbc", mfg = "#08242e", cmid = 109, cmfg = 23 },
+    Iface = { bar = "#e7cfdc", fg = "#3a1530", badge = "#8f3f71", on = "#fbf1c7", cbar = 225, cfg = 53, cb = 96, con = 230,
+      mid = "#c290ad", mfg = "#2e0f24", cmid = 139, cmfg = 53 },
+    Dash = { bar = "#d5e6d3", fg = "#1d3b2a", badge = "#427b58", on = "#fbf1c7", cbar = 194, cfg = 22, cb = 29, con = 230,
+      mid = "#9cc3a4", mfg = "#10261a", cmid = 108, cmfg = 22 },
+    Stats = { bar = "#f2e5bc", fg = "#5a4209", badge = "#b57614", on = "#fbf1c7", cbar = 230, cfg = 94, cb = 136, con = 230,
+      mid = "#dab979", mfg = "#3d2c05", cmid = 180, cmfg = 58 },
+    StatsOff = { bar = "#ebdbb2", fg = "#7c6f64", badge = "#928374", on = "#fbf1c7", cbar = 223, cfg = 243, cb = 245, con = 230,
+      mid = "#c7b899", mfg = "#4a4038", cmid = 144, cmfg = 238 },
   } or {
-    Main = { bar = "#32361a", fg = "#e0e8b0", badge = "#b8bb26", on = "#1d2021", cbar = 58, cfg = 187, cb = 142, con = 234 },
-    Llm = { bar = "#2a3b48", badge = "#83a598", on = "#1d2021", cbar = 17, cb = 109, con = 234 },
-    Iface = { bar = "#43304a", badge = "#d3869b", on = "#1d2021", cbar = 53, cb = 175, con = 234 },
-    Dash = { bar = "#263b30", fg = "#cfe8d0", badge = "#8ec07c", on = "#1d2021", cbar = 22, cfg = 194, cb = 108, con = 234 },
-    Stats = { bar = "#3c3418", fg = "#f2e5bc", badge = "#fabd2f", on = "#1d2021", cbar = 58, cfg = 230, cb = 214, con = 234 },
-    StatsOff = { bar = "#32302f", fg = "#a89984", badge = "#7c6f64", on = "#1d2021", cbar = 236, cfg = 246, cb = 243, con = 234 },
+    Main = { bar = "#32361a", fg = "#e0e8b0", badge = "#b8bb26", on = "#1d2021", cbar = 58, cfg = 187, cb = 142, con = 234,
+      mid = "#5a5e1e", mfg = "#f0f4c8", cmid = 58, cmfg = 230 },
+    Llm = { bar = "#2a3b48", fg = "#d5e4ee", badge = "#83a598", on = "#1d2021", cbar = 17, cfg = 189, cb = 109, con = 234,
+      mid = "#455b60", mfg = "#e4eff6", cmid = 66, cmfg = 195 },
+    Iface = { bar = "#43304a", fg = "#f0d8e8", badge = "#d3869b", on = "#1d2021", cbar = 53, cfg = 225, cb = 175, con = 234,
+      mid = "#7a5266", mfg = "#f6e4ee", cmid = 96, cmfg = 225 },
+    Dash = { bar = "#263b30", fg = "#cfe8d0", badge = "#8ec07c", on = "#1d2021", cbar = 22, cfg = 194, cb = 108, con = 234,
+      mid = "#456b52", mfg = "#e6f4e2", cmid = 65, cmfg = 194 },
+    Stats = { bar = "#3c3418", fg = "#f2e5bc", badge = "#fabd2f", on = "#1d2021", cbar = 58, cfg = 230, cb = 214, con = 234,
+      mid = "#755d1f", mfg = "#fbf0d0", cmid = 94, cmfg = 230 },
+    StatsOff = { bar = "#32302f", fg = "#a89984", badge = "#7c6f64", on = "#1d2021", cbar = 236, cfg = 246, cb = 243, con = 234,
+      mid = "#48433f", mfg = "#d5c4a1", cmid = 238, cmfg = 187 },
   }
   local b = P.Main
   d("PtrmPrompt", { bg = b.badge, fg = b.on, bold = true, ctermbg = b.cb, ctermfg = b.con, cterm = { bold = true } })
   d("PtrmPromptInv", { bg = b.bar, fg = b.badge, bold = true, ctermbg = b.cbar, ctermfg = b.cb, cterm = { bold = true } })
+  local function dark(p)
+    if light then return { bg = p.fg, fg = p.bar, bold = true, ctermbg = p.cfg, ctermfg = p.cbar, cterm = { bold = true } } end
+    return { bg = p.on, fg = p.badge, bold = true, ctermbg = p.con, ctermfg = p.cb, cterm = { bold = true } }
+  end
   for name, p in pairs(P) do
     d("Ptrm" .. name .. "Bar", { bg = p.bar, fg = p.fg, ctermbg = p.cbar, ctermfg = p.cfg })
     d("Ptrm" .. name .. "Badge", { bg = p.badge, fg = p.on, bold = true, ctermbg = p.cb, ctermfg = p.con, cterm = { bold = true } })
+    d("Ptrm" .. name .. "Mid", { bg = p.mid, fg = p.mfg, bold = true, ctermbg = p.cmid, ctermfg = p.cmfg, cterm = { bold = true } })
+    d("Ptrm" .. name .. "Dark", dark(p))
   end
   d("PtrmDashSel", { link = "CursorLine" })
   -- DASH's HOSTS lines: the host name and the labels ' OS ' ' CPU ' ' MEM ' ' GPU ' in inverted colours (dark chips
@@ -317,44 +337,57 @@ local function net_state()
 end
 local function joined() return net_state().joined == true end
 
-local ICON = { up = "✅", loading = "⏳", down = "🟠", lost = "❌", off = "⚪", busy = "⛔", ["local"] = "🏠", other = "🔀",
-  stalled = "⌛", error = "❗", unlisted = "🔀", disabled = "🚫" }
+local function nn(v) return v ~= nil and v ~= vim.NIL and v ~= "" end
 
-local function counts_text(c)
-  local parts = {}
-  for _, k in ipairs({ "up", "loading", "local", "down", "stalled", "error", "lost", "busy", "other", "unlisted", "off", "disabled" }) do
-    if type(c) == "table" and (c[k] or 0) > 0 then parts[#parts + 1] = ICON[k] .. " " .. c[k] .. " " .. k end
-  end
-  return #parts > 0 and table.concat(parts, " · ") or "no rows"
-end
-
---- PTRM: the agent's status.
-local function main_status()
+--- What powers ptrm: its LLM (⚡ :8080; ⚡ host:port when it is not on this machine), ⚡ unpowered while it does not
+--- answer.
+local function power_text()
   local st = S and S.state or {}
-  local parts = {}
-  parts[1] = st.busy and ("● " .. tostring(st.phase or "busy")) or (S and S.job and "○ idle" or "✖ stopped")
-  if (st.queue or 0) > 0 then parts[#parts + 1] = st.queue .. " queued" end
-  if st.auto then parts[#parts + 1] = "AUTO" end
-  if st.heal == false then parts[#parts + 1] = "no healing" end
-  if not joined() then parts[#parts + 1] = "🌐 off" end
-  if st.approval and st.approval ~= vim.NIL then parts[#parts + 1] = "❓ y/n/a" end
-  return table.concat(parts, " · ")
+  if not nn(st.model) then return "⚡ unpowered" end
+  local llm = nn(st.llm) and tostring(st.llm) or ""
+  return "⚡ " .. (llm:gsub("^localhost:", ":"):gsub("^127%.0%.0%.1:", ":"))
 end
 
-local function net_status()
+-- The headers of PTRM, LLM and IFACE as chips: {text, "Mid" | "Dark" | "Bar", shrinks}; the Bar runs on to the
+-- window's edge.
+--- PTRM: the agent's status · what powers it · the rest (queue, AUTO, healing off, network off, a question waiting).
+local function main_chips()
+  local st = S and S.state or {}
+  local rest = {}
+  if (st.queue or 0) > 0 then rest[#rest + 1] = st.queue .. " queued" end
+  if st.auto then rest[#rest + 1] = "AUTO" end
+  if st.heal == false then rest[#rest + 1] = "no healing" end
+  if not joined() then rest[#rest + 1] = "🌐 off" end
+  if nn(st.approval) then rest[#rest + 1] = "❓ y/n/a" end
+  return {
+    { st.busy and ("● " .. tostring(st.phase or "busy")) or (S and S.job and "○ idle" or "✖ stopped"), "Mid" },
+    { power_text(), "Dark" },
+    { table.concat(rest, " · "), "Bar", true },
+  }
+end
+
+--- LLM: the model · what powers ptrm · 💭 when the thinking is streamed.
+local function llm_chips()
+  local st = S and S.state or {}
+  return {
+    { nn(st.model) and fn.fnamemodify(tostring(st.model), ":t") or "not reachable", "Mid", true },
+    { power_text(), "Dark" },
+    { st.think == true and "💭 thinking" or "", "Bar" },
+  }
+end
+
+--- IFACE: ptrm's name on the network · the network · its state and members.
+local function iface_chips()
   local net = net_state()
-  return "🌐 @" .. tostring(net.name) .. " " .. (net.connected and ("on " .. tostring(net.network)) or "connecting")
-    .. " [" .. tostring(net.state) .. "]" .. ((net.members and net.connected) and (" · " .. net.members .. " members") or "")
+  return {
+    { "🌐 @" .. tostring(net.name), "Mid" },
+    { net.connected and ("on " .. tostring(net.network)) or "connecting", "Dark" },
+    { "[" .. tostring(net.state) .. "]" .. ((net.members and net.connected) and (" · " .. net.members .. " members") or ""),
+      "Bar", true },
+  }
 end
 
-local function llm_status()
-  local st = S and S.state or {}
-  local model = st.model
-  return "raw output" .. (st.think == true and " · 💭 thinking" or "") .. ((st.llm and st.llm ~= vim.NIL) and (" · " .. tostring(st.llm)) or "")
-    .. ((model and model ~= vim.NIL) and (" · " .. fn.fnamemodify(tostring(model), ":t")) or " · not reachable")
-end
-
-local STATUS = { chat = main_status, log = llm_status, iface = net_status }
+local CHIPS = { chat = main_chips, log = llm_chips, iface = iface_chips }
 
 local function fit(s, width)
   if fn.strdisplaywidth(s) <= width then return s end
@@ -363,9 +396,24 @@ local function fit(s, width)
   return fn.strcharpart(s, 0, n) .. "…"
 end
 
-local function bar(color, badge, text, w)
-  local room = api.nvim_win_get_width(w) - fn.strdisplaywidth(badge) - 3
-  return "%#Ptrm" .. color .. "Badge# " .. esc(badge) .. " %#Ptrm" .. color .. "Bar# " .. esc(fit(text, math.max(1, room)))
+--- A header: the badge, then chips (see main_chips); the part that shrinks takes what the others leave; the Bar's
+--- colour runs on to the window's edge.
+local function chips(color, badge, parts, w)
+  local head = " " .. badge .. " "
+  local fixed = fn.strdisplaywidth(head)
+  for _, p in ipairs(parts) do
+    if p[1] ~= "" and not p[3] then fixed = fixed + fn.strdisplaywidth(" " .. p[1] .. " ") end
+  end
+  local out, last = { "%#Ptrm" .. color .. "Badge#" .. esc(head) }, "Badge"
+  for _, p in ipairs(parts) do
+    if p[1] ~= "" then
+      local text = p[3] and fit(p[1], math.max(1, api.nvim_win_get_width(w) - fixed - 2)) or p[1]
+      out[#out + 1] = "%#Ptrm" .. color .. p[2] .. "# " .. esc(text) .. " "
+      last = p[2]
+    end
+  end
+  if last ~= "Bar" then out[#out + 1] = "%#Ptrm" .. color .. "Bar#" end
+  return table.concat(out)
 end
 
 local function stats_of_win(w)
@@ -389,13 +437,15 @@ local function refresh_bars()
   if not S then return end
   for _, key in ipairs(BOTTOM) do
     local w = S.wins[key]
-    if valid_win(w) then vim.wo[w].winbar = bar(COLOR[key], BADGE[key], STATUS[key](), w) end
+    if valid_win(w) then vim.wo[w].winbar = chips(COLOR[key], BADGE[key], CHIPS[key](), w) end
   end
   local w = S.wins.dash
   if valid_win(w) then
+    -- DASH · the table file · ⇄n (the rows up: answering through their tunnel), then the bar to the edge
     local st = S.state or {}
-    local file = st.table and st.table ~= vim.NIL and fn.fnamemodify(tostring(st.table), ":t") or "ptrm.md"
-    vim.wo[w].winbar = bar("Dash", "DASH", counts_text(st.counts) .. " · " .. file, w)
+    local file = nn(st.table) and fn.fnamemodify(tostring(st.table), ":t") or "ptrm.md"
+    local up = type(st.counts) == "table" and tonumber(st.counts.up) or 0
+    vim.wo[w].winbar = chips("Dash", "DASH", { { file, "Mid", true }, { "⇄" .. up, "Dark" } }, w)
   end
   for _, sw in ipairs(pane_wins()) do
     if valid_win(sw) then
@@ -415,11 +465,14 @@ local function refresh_bars()
         local live = st.job ~= nil
         vim.wo[sw].winhighlight = live and "WinBar:PtrmStatsBar,WinBarNC:PtrmStatsBar"
           or "WinBar:PtrmStatsOffBar,WinBarNC:PtrmStatsOffBar"
-        vim.wo[sw].winbar = bar(live and "Stats" or "StatsOff", "STATS", st.title
-          .. (live and "" or (" · exited " .. tostring(st.code or "") .. " · R restart · x close")), sw)
+        -- STATS · <user>@<host> · tool · ● live / ○ exited (the whole header greys when the monitor has exited)
+        vim.wo[sw].winbar = chips(live and "Stats" or "StatsOff", "STATS", {
+          { tostring(st.title), "Mid", true },
+          { live and "● live" or ("○ exited" .. (st.code ~= nil and (" " .. tostring(st.code)) or "")), "Dark" },
+        }, sw)
       else
         vim.wo[sw].winhighlight = "WinBar:PtrmStatsBar,WinBarNC:PtrmStatsBar"
-        vim.wo[sw].winbar = bar("Stats", "STATS", "live monitors (s on a DASH row · S this machine · :PtrmStats)", sw)
+        vim.wo[sw].winbar = chips("Stats", "STATS", { { "no monitor yet", "Mid", true } }, sw)
       end
     end
   end

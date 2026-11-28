@@ -82,6 +82,10 @@ map ptrmq : PtrmQuit<CR>
 "  <user>@<host>. Below: PTRM (actions and chat, your input on its last line) · LLM (the LLM output, its thinking
 "  first in dim italics after 💭, :hi PtrmThink; ===T or --no-think turns thinking off) · IFACE (the network, only
 "  while joined).
+"  Pane headers are chips — the badge, a lighter chip, an inverted one, then the strip: PTRM · ○ idle / ● what it does ·
+"  ⚡ :8080 (its LLM; ⚡ unpowered) · queue, AUTO … | LLM · the model · ⚡ … · 💭 | DASH · the table file · ⇄n (rows up)
+"  | STATS · <user>@<host> · tool · ● live / ○ exited (grey) | IFACE · @name · the network · state (:hi PtrmMainMid,
+"  PtrmMainDark, PtrmDashMid … to recolour).
 "- States: ✅ up (answers; llm/ rows: the model) · ⏳ loading (HTTP 503) · 🟠 down (the tunnel works, nothing answers
 "  behind it: the service is down on the host) · ⌛ stalled · ❗ error · ❌ lost (ptrm keeps it open and its ssh died:
 "  healed with backoff) · ⚪ off · ⛔ busy (another local process holds the port) · 🏠 local · 🔀 other (a tunnel to
