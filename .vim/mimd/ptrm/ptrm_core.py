@@ -131,7 +131,11 @@ class Entry:
     """A row. Empty cells: SSH_HOST → ptrm chooses a host (auto_host; the choice lives in memory, the cell stays
     empty), REMOTE_IP → 127.0.0.1, REMOTE_PORT → LOCAL_PORT (or the port the chosen host serves it on).
     disabled (LOCAL_PORT written ~~8090~~, or 8090 disabled): ptrm leaves the row alone — no bring-up, no healing,
-    no incident, no teach; the user can still open it by hand."""
+    no incident, no teach; the user can still open it by hand.
+    Several rows may share a LOCAL_PORT (alternatives: the same service on two hosts …): one row per port is live at a
+    time, so the user disables the others. key tells the rows apart (LOCAL_PORT|SSH_HOST|REMOTE_IP|REMOTE_PORT as
+    written, #n for an exact copy); label is what the user and the LLM call it: 8090, or 8090@serena-nuc8 / 8090#2
+    when the port is on several rows; dup = how many rows have the port."""
     host: str
     lport: int
     rip: str = "127.0.0.1"
@@ -141,6 +145,9 @@ class Entry:
     auto_rip: bool = False
     auto_rport: bool = False
     disabled: bool = False
+    key: str = field(default="", compare=False)
+    label: str = field(default="", compare=False)
+    dup: int = field(default=1, compare=False)
 
     def __post_init__(self):
         self.rport = int(self.rport or self.lport)
@@ -166,7 +173,21 @@ class Entry:
 
     def to_dict(self) -> dict:
         return {"host": self.host, "port": self.lport, "remote_ip": self.rip, "remote_port": self.rport,
-                "notes": self.notes, "service": self.service, "auto": self.auto_host, "disabled": self.disabled}
+                "notes": self.notes, "service": self.service, "auto": self.auto_host, "disabled": self.disabled,
+                "key": self.key, "label": self.label or str(self.lport), "dup": self.dup}
+
+
+def row_key(cells: List[str], lport: int) -> str:
+    """A row's identity: LOCAL_PORT|SSH_HOST|REMOTE_IP|REMOTE_PORT as written (empty cells stay empty; the port without
+    ~~ ~~, so disabling a row keeps its key). ptrm.lua builds the same key from a line of the table."""
+    c = [(x or "").strip() for x in list(cells) + [""] * 4]
+    return f"{lport}|{c[0]}|{c[2]}|{c[3]}"
+
+
+def short_host(host: str) -> str:
+    """user@serena-nuc8.local → serena-nuc8 (for labels like 8090@serena-nuc8)."""
+    h = (host or "").rsplit("@", 1)[-1]
+    return re.sub(r"\.(local|lan|home|localdomain)$", "", h, flags=re.I) or host
 
 
 def default_table(hostname: Optional[str] = None) -> str:
@@ -200,11 +221,15 @@ def _cells(line: str) -> Optional[List[str]]:
 class Table:
     """The user's ptrm.md: the rows of its first table whose header starts with SSH_HOST."""
 
-    def __init__(self, path: str, resolve=None):
-        """resolve(lport) -> {"host", "rport"} | None: ptrm's choice for a row whose SSH_HOST is empty."""
+    def __init__(self, path: str, resolve=None, host_off=None, pick=None):
+        """resolve(lport) -> {"host", "rport"} | None: ptrm's choice for a row whose SSH_HOST is empty.
+        host_off(host) -> bool: the host is disabled. pick(rows) -> Entry: the live row of a port on several rows
+        (default: the first row that is not disabled and whose host is not, else the first)."""
         self.path = resolve_path(path)
         self.lock = threading.RLock()
         self.resolve = resolve
+        self.host_off = host_off
+        self.pick = pick
 
     def _lines(self) -> List[str]:
         try:
@@ -234,6 +259,7 @@ class Table:
             lines = self._lines()
         a, b = self._block(lines)
         out = []
+        keys: Dict[str, int] = {}
         for line in (lines[a:b] if a >= 0 else []):
             c = _cells(line)
             lport, disabled = port_cell(c[1]) if c and len(c) >= 2 else (None, False)
@@ -243,16 +269,73 @@ class Table:
             e = Entry(c[0], lport, c[2] or "127.0.0.1", int(c[3]) if c[3].isdigit() else lport,
                       " ".join(c[4:]).strip(), auto_host=not c[0], auto_rip=not c[2], auto_rport=not c[3].isdigit(),
                       disabled=disabled)
+            k = row_key(c, lport)
+            keys[k] = keys.get(k, 0) + 1
+            e.key = k if keys[k] == 1 else f"{k}#{keys[k]}"
             if e.auto_host and self.resolve:
                 a = self.resolve(e.lport) or {}
                 e.host = a.get("host") or ""
                 if e.auto_rport and a.get("rport"):
                     e.rport = int(a["rport"])
             out.append(e)
+        groups: Dict[int, List[Entry]] = {}
+        for e in out:
+            groups.setdefault(e.lport, []).append(e)
+        for g in groups.values():
+            names = [("~" if e.auto_host else "") + short_host(e.host) if e.host else "~" for e in g]
+            for i, e in enumerate(g):
+                e.dup = len(g)
+                e.label = str(e.lport) if len(g) == 1 else (
+                    f"{e.lport}@{names[i]}" if names.count(names[i]) == 1 else f"{e.lport}#{i + 1}")
         return out
 
+    def is_off(self, e: Entry) -> bool:
+        """The row is disabled, or it names a host the user disabled."""
+        return e.disabled or bool(not e.auto_host and e.host and self.host_off and self.host_off(e.host))
+
+    def rows_of(self, lport: int) -> List[Entry]:
+        return [e for e in self.entries() if e.lport == int(lport)]
+
     def get(self, lport: int) -> Optional[Entry]:
-        return next((e for e in self.entries() if e.lport == int(lport)), None)
+        """The row of the port; on several rows the live one (pick, else the first not disabled, else the first)."""
+        rows = self.rows_of(lport)
+        if len(rows) <= 1:
+            return rows[0] if rows else None
+        if self.pick:
+            e = self.pick(rows)
+            if e:
+                return e
+        return next((e for e in rows if not self.is_off(e)), rows[0])
+
+    def by_key(self, key: str) -> Optional[Entry]:
+        """The row with this key (its base without #n when that alone is unique)."""
+        rows = self.entries()
+        e = next((x for x in rows if x.key == key), None)
+        if e or not key:
+            return e
+        base = [x for x in rows if x.key.split("#")[0] == key.split("#")[0]]
+        return base[0] if len(base) == 1 else None
+
+    def find(self, spec) -> List[Entry]:
+        """The rows a user / the LLM means: 8090 (every row with the port) · 8090@serena (the host contains serena;
+        @~ the rows whose SSH_HOST is empty) · 8090#2 (the 2nd row with 8090) · a row key."""
+        s = str(spec or "").strip()
+        if "|" in s:
+            e = self.by_key(s)
+            return [e] if e else []
+        m = re.match(r"^~*\s*(\d{2,5})\s*~*\s*(?:([@#])\s*(.*))?$", s)
+        if not m:
+            return []
+        rows = self.rows_of(int(m.group(1)))
+        if not m.group(2):
+            return rows
+        arg = m.group(3).strip()
+        if m.group(2) == "#":
+            return [rows[int(arg) - 1]] if arg.isdigit() and 0 < int(arg) <= len(rows) else []
+        if arg in ("~", ""):
+            return [e for e in rows if e.auto_host]
+        exact = [e for e in rows if e.label.lower() == s.lower() or e.host.lower() == arg.lower().lstrip("~")]
+        return exact or [e for e in rows if arg.lower().lstrip("~") in e.host.lower()]
 
     @staticmethod
     def render(entries: List[Entry]) -> List[str]:
@@ -278,31 +361,42 @@ class Table:
                 f.write("\n".join(lines))
             os.replace(tmp, self.path)
 
-    def upsert(self, e: Entry) -> Optional[Entry]:
-        """Add the row, or replace the row with the same LOCAL_PORT. Returns the old row (None when new)."""
+    def upsert(self, e: Entry, key: str = "", new: bool = False) -> Optional[Entry]:
+        """Replace the row with this key, else the one row with the same LOCAL_PORT; add it when there is none (or
+        new: another row for the port). Returns the old row (None when added)."""
         with self.lock:
             rows = self.entries()
-            old = next((x for x in rows if x.lport == e.lport), None)
-            rows = [e if x.lport == e.lport else x for x in rows] if old else rows + [e]
+            same = [x for x in rows if x.lport == e.lport]
+            old = None if new else next((x for x in rows if key and x.key == key), None) or (same[0] if len(same) == 1 else None)
+            rows = [e if x is old else x for x in rows] if old else rows + [e]
             self.save(rows)
             return old
 
-    def set_disabled(self, lport: int, on: bool) -> Optional[Entry]:
-        """Mark the row disabled (LOCAL_PORT written ~~port~~) or enabled again. Returns the row (None: no such row)."""
+    def set_disabled(self, which, on: bool) -> List[Entry]:
+        """Mark rows disabled (LOCAL_PORT written ~~port~~) or enabled again. which: a row key, a list of keys, or a
+        LOCAL_PORT (every row with it). Returns the rows changed."""
         with self.lock:
             rows = self.entries()
-            e = next((x for x in rows if x.lport == int(lport)), None)
-            if e and e.disabled != bool(on):
-                e.disabled = bool(on)
+            if isinstance(which, int):
+                hit = [x for x in rows if x.lport == which]
+            else:
+                ks = {which} if isinstance(which, str) else set(which)
+                hit = [x for x in rows if x.key in ks]
+            changed = [x for x in hit if x.disabled != bool(on)]
+            for x in changed:
+                x.disabled = bool(on)
+            if changed:
                 self.save(rows)
-            return e
+            return changed
 
-    def remove(self, lport: int) -> Optional[Entry]:
+    def remove(self, lport: int, key: str = "") -> Optional[Entry]:
+        """Remove the row with this key, else the row of the port (when the port is on one row only)."""
         with self.lock:
             rows = self.entries()
-            old = next((x for x in rows if x.lport == int(lport)), None)
+            same = [x for x in rows if x.lport == int(lport)]
+            old = next((x for x in rows if key and x.key == key), None) or (same[0] if len(same) == 1 else None)
             if old:
-                self.save([x for x in rows if x.lport != int(lport)])
+                self.save([x for x in rows if x is not old])
             return old
 
 
@@ -1105,6 +1199,8 @@ serve all of them. In each client folder:
                       incidents: how often it failed, why.
                       procedures: how a human brought a service up there (the commands typed in a teach
                       terminal), with the recipe learnt from it.
+                      disabled (this client only, Xh): since when, why, and rows: the keys of the table rows
+                      disabled with the host (enabling it enables just those again).
 - `hosts/<host>.inv.jsonl`  every inventory that differed from the previous one (full snapshot + the changes).
 - `ports/<port>.yaml` every local port ever opened: its profiles — one per (host, remote, service) it was mapped to:
                       first/last, opens, fails, incidents and their causes, the fixes that worked, the steps that
@@ -1310,15 +1406,27 @@ class Memory:
     def disabled_hosts(self) -> List[str]:
         return [h for h in self.known_hosts() if self.host_disabled(h)]
 
-    def set_host_disabled(self, host: str, on: bool, why: str = ""):
+    def set_host_disabled(self, host: str, on: bool, why: str = "", rows: Optional[List[str]] = None):
+        """rows: the keys of the table rows disabling the host disabled with it (enabling it enables just those)."""
         with self.lock:
             d = self._own_host(host)
             if on:
-                d["disabled"] = {"at": utc_now(), "why": why or "disabled by the user"}
+                d["disabled"] = {"at": utc_now(), "why": why or "disabled by the user", "rows": list(rows or [])}
             else:
                 d.pop("disabled", None)
             self.save_host(host, d)
         self.event("disable_host" if on else "enable_host", host=host, detail=why or None)
+
+    def host_rows(self, host: str) -> List[str]:
+        """The keys of the rows disabled together with the host."""
+        return list((self._own_host(host).get("disabled") or {}).get("rows") or [])
+
+    def add_host_rows(self, host: str, keys: List[str]):
+        with self.lock:
+            d = self._own_host(host)
+            if d.get("disabled"):
+                d["disabled"]["rows"] = list(dict.fromkeys(list(d["disabled"].get("rows") or []) + list(keys)))
+                self.save_host(host, d)
 
     def port(self, port: int) -> dict:
         d = self._load(self.port_path(port), {"port": int(port)})
@@ -1908,45 +2016,85 @@ class Memory:
 
 # ---------------------------------------------------------------- status: the table, live
 ICON = {"up": "✅", "loading": "⏳", "down": "🟠", "lost": "❌", "off": "⚪", "busy": "⛔", "local": "🏠", "other": "🔀",
-        "stalled": "⌛", "error": "❗", "unlisted": "🔀", "opening": "⏳", "disabled": "🚫"}  # all double-width: the DASH columns stay aligned
+        "stalled": "⌛", "error": "❗", "unlisted": "🔀", "opening": "⏳", "disabled": "🚫",
+        "conflict": "💥"}  # all double-width: the DASH columns stay aligned
 
 
-def status(table: Table, tunnels: Tunnels, timeout: float = 2.5) -> Tuple[List[dict], Dict[int, List[dict]]]:
+def tunnel_serves(t: Optional[dict], e: Entry) -> bool:
+    """The tunnel goes where the row says (host, remote ip, remote port; localhost = 127.0.0.1)."""
+    if not t:
+        return False
+    loc = ("localhost", "127.0.0.1")
+    return (t["host"], str(t["rip"]), int(t["rport"])) == (e.host, e.rip, e.rport) \
+        or (t["host"] == e.host and int(t["rport"]) == e.rport and t["rip"] in loc and e.rip in loc)
+
+
+def live_rows(entries: List[Entry], tun: Dict[int, dict], off_hosts=(), prefer=None) -> Dict[int, Entry]:
+    """The live row of each LOCAL_PORT. On several rows: among the enabled ones (not disabled, host not disabled) the one
+    the open tunnel serves, else the one live before (prefer: port -> key; a row enabled again does not take the port
+    from it), else the first; none enabled: the one the tunnel serves, else the first."""
+    off = set(off_hosts or ())
+    prefer = prefer or {}
+    out: Dict[int, Entry] = {}
+    groups: Dict[int, List[Entry]] = {}
+    for e in entries:
+        groups.setdefault(e.lport, []).append(e)
+    for lport, g in groups.items():
+        t = tun.get(lport)
+        on = [e for e in g if not e.disabled and not (not e.auto_host and e.host in off)]
+        out[lport] = next((e for e in on if tunnel_serves(t, e)), None) \
+            or next((e for e in on if prefer.get(lport) and e.key == prefer[lport]), None) or (on[0] if on else None) \
+            or next((e for e in g if tunnel_serves(t, e)), None) or g[0]
+    return out
+
+
+def status(table: Table, tunnels: Tunnels, timeout: float = 2.5, off_hosts=(), prefer=None) -> Tuple[List[dict], Dict[int, List[dict]]]:
     """The table's rows with their live state, then the unlisted tunnels. Row state:
     up (answers) · loading (503) · down (a tunnel, nothing behind it: the service is down there) · stalled (connects,
     says nothing) · error (HTTP 5xx) · lost (ptrm wants it open and nothing listens) · off (not open) · busy (another
     local process holds the port) · local (a local process serves it) · other (a tunnel to another host/port) ·
-    disabled (the row is disabled and nothing listens: ptrm leaves it alone)."""
+    disabled (the row or its host is disabled, and nothing of its own listens: ptrm leaves it alone) · conflict
+    (another enabled row has the same LOCAL_PORT and holds it: disable one of them).
+    Each row: active = the live row of its port (one per port: ptrm brings up, heals and watches only that one;
+    prefer: port -> the key of the row live before), host_off = its host is disabled (off_hosts)."""
     entries = table.entries()
     procs = proc_table()
     tun = tunnels.scan(procs)
     listeners = local_listeners()
     reg = tunnels.registry()
+    off = set(off_hosts or ())
+    for e in entries:  # no host chosen yet, a tunnel is open (and no named row of the port is its): it is the choice
+        t = tun.get(e.lport)
+        if e.auto_host and not e.host and t and not any(x is not e and x.lport == e.lport and tunnel_serves(t, x) for x in entries):
+            e.host, e.adopt = t["host"], True
+            if e.auto_rport:
+                e.rport = int(t["rport"])
+    live = live_rows(entries, tun, off, prefer)
     with ThreadPoolExecutor(max_workers=8) as ex:
-        probes = dict(zip([e.lport for e in entries], ex.map(lambda e: probe(e.lport, e.kind, timeout), entries)))
+        ports = list(live)
+        probes = dict(zip(ports, ex.map(lambda p: probe(p, live[p].kind or next((x.kind for x in entries if x.lport == p and x.kind), ""), timeout), ports)))
     rows = []
     for e in entries:
         t = tun.get(e.lport)
-        adopt = False
-        if e.auto_host and not e.host and t:  # no host chosen yet, a tunnel is open: it is the choice
-            e.host, adopt = t["host"], True
-            if e.auto_rport:
-                e.rport = int(t["rport"])
+        act = live[e.lport] is e
+        host_off = bool(e.host) and e.host in off
         L = [x for x in listeners.get(e.lport, []) if not t or x["pid"] != t["pid"]]
         pr = probes[e.lport]
         rec = reg.get(str(e.lport)) or {}
-        row = dict(e.to_dict(), probe=pr, tunnel=t, holders=L, want=bool(rec.get("want")), adopt=adopt)
-        if t and (t["host"], str(t["rip"]), int(t["rport"])) != (e.host, e.rip, e.rport) \
-                and not (t["host"] == e.host and int(t["rport"]) == e.rport and t["rip"] in ("localhost", "127.0.0.1") and e.rip in ("localhost", "127.0.0.1")):
-            st = "other"
-        elif t:
+        row = dict(e.to_dict(), probe=pr, tunnel=t, holders=L, want=act and bool(rec.get("want")),
+                   adopt=act and getattr(e, "adopt", False), active=act, host_off=host_off)
+        if tunnel_serves(t, e):
             st = {"ok": "up", "loading": "loading", "dead": "down", "open": "stalled", "error": "error",
                   "timeout": "stalled", "closed": "lost"}.get(pr["state"], "error")
+        elif not act:  # another row of the port is the live one
+            st = "disabled" if e.disabled or host_off else "conflict"
+        elif t:
+            st = "other"
         elif pr["state"] != "closed":
             st = "local" if L and pr["state"] in ("ok", "loading", "open") else "busy"
         else:
             st = "lost" if row["want"] else "off"
-        if e.disabled and st in ("off", "lost"):
+        if (e.disabled or host_off) and st in ("off", "lost"):
             st = "disabled"
         row["state"] = st
         rows.append(row)
@@ -1964,9 +2112,16 @@ def row_line(r: dict, width_host: int = 28) -> str:
     pr = r.get("probe") or {}
     t = r.get("tunnel")
     host = (("~" + r["host"]) if r["host"] else "(ptrm chooses)") if r.get("auto") else r["host"]
-    bits = [f"{r['port']:<5}", f"{ICON.get(r['state'], '?')} {r['state']:<8}", f"{host:<{width_host}}",
+    bits = [f"{r.get('label') or r['port']:<5}", f"{ICON.get(r['state'], '?')} {r['state']:<8}", f"{host:<{width_host}}",
             f"{r['remote_ip']}:{r['remote_port']:<6}", r.get("notes") or "(no notes)"]
     extra = []
+    if r.get("active") is False and r["state"] in ("disabled", "conflict"):  # the port is another row's: no live details
+        extra.append(f"{r.get('dup')} rows have {r['port']}, another one is live"
+                     + ("; conflict: both enabled, disable one" if r["state"] == "conflict" else ""))
+        pr, t = {}, None
+        r = dict(r, holders=[], want=False)
+    elif (r.get("dup") or 1) > 1:
+        extra.append(f"the live row of {r['port']} ({r.get('dup')} rows have it)")
     if pr.get("model"):
         extra.append(f"model {pr['model']}")
     if pr.get("http"):
@@ -2015,11 +2170,11 @@ def _main(argv=None):
     ap.add_argument("args", nargs="*")
     a = ap.parse_args(argv)
     mem = Memory(a.memory)
-    table = Table(a.table or default_table(), resolve=mem.assignment)
+    table = Table(a.table or default_table(), resolve=mem.assignment, host_off=mem.host_disabled)
     tun = Tunnels(mem.run_dir, a.ssh)
     arg0 = a.args[0] if a.args else ""
     if a.cmd == "status":
-        rows, _ = status(table, tun)
+        rows, _ = status(table, tun, off_hosts=mem.disabled_hosts())
         print(f"# {table.path} · {utc_now()}")
         for r in rows:
             print(row_line(r))

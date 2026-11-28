@@ -32,7 +32,9 @@
 --   :PtrmBringup [port]  bring the row up (choose a host, open, launch what NOTES recalls, else teach)
 --   :PtrmTeach [port]    open a terminal on the row's host in STATS to show ptrm how to start the service
 --   :PtrmDisable [port]  disable the row (LOCAL_PORT written ~~port~~): ptrm leaves it alone · :PtrmEnable [port]
---   :PtrmDisableHost [host]   ptrm stops using the host (Xh in DASH) · :PtrmEnableHost [host]
+--                        (the row under the cursor; a port on several rows: 8090@serena or 8090#2)
+--   :PtrmDisableHost [host]   ptrm stops using the host and disables the rows naming it (Xh in DASH) ·
+--                        :PtrmEnableHost [host] enables it and those rows again
 --   :PtrmStats [host] [tool]   a monitor terminal in STATS (no host: this machine; tool: top htop btop nvtop macmon gpu)
 --   :PtrmTerm [host]     a shell on the host in STATS to type commands there (the row under the cursor; 'local')
 --   :PtrmTable           edit the table (ptrm.md)
@@ -97,33 +99,53 @@ local COLOR = { chat = "Main", log = "Llm", iface = "Iface" } -- Ptrm<COLOR>Bar 
 local S -- session; nil when not running
 
 -- Pane headers: a badge and a strip per pane. PTRM in gruvbox's green (links up), DASH in its aqua, STATS in its
--- yellow, LLM in its blue (as in hbmx/knbg/disp), IFACE in its purple.
--- Override with :hi PtrmPrompt … / PtrmMainBar / PtrmMainBadge / PtrmDashBadge / PtrmStatsBar … (defaults, re-applied
--- after a colorscheme change).
+-- yellow, LLM in its blue (as in hbmx/knbg/disp), IFACE in its purple. As chips (as gml8's): Badge · Mid (a shade
+-- between the badge and the bar) · Dark (inverted colours on a dark background: the bar's in a light theme, the
+-- badge's in a dark one) · then the Bar to the window's edge.
+-- Override with :hi PtrmPrompt … / PtrmMainBar / PtrmMainBadge / PtrmMainMid / PtrmMainDark / PtrmDashBadge /
+-- PtrmStatsBar … (defaults, re-applied after a colorscheme change).
 local function set_hl()
   local d = function(name, spec) spec.default = true; api.nvim_set_hl(0, name, spec) end
   local light = vim.o.background == "light"
   local P = light and {
-    Main = { bar = "#e6e9c0", fg = "#3c3a0a", badge = "#79740e", on = "#fbf1c7", cbar = 230, cfg = 58, cb = 100, con = 230 },
-    Llm = { bar = "#cadbea", badge = "#076678", on = "#fbf1c7", cbar = 153, cb = 24, con = 230 },
-    Iface = { bar = "#e7cfdc", badge = "#8f3f71", on = "#fbf1c7", cbar = 225, cb = 96, con = 230 },
-    Dash = { bar = "#d5e6d3", fg = "#1d3b2a", badge = "#427b58", on = "#fbf1c7", cbar = 194, cfg = 22, cb = 29, con = 230 },
-    Stats = { bar = "#f2e5bc", fg = "#5a4209", badge = "#b57614", on = "#fbf1c7", cbar = 230, cfg = 94, cb = 136, con = 230 },
-    StatsOff = { bar = "#ebdbb2", fg = "#7c6f64", badge = "#928374", on = "#fbf1c7", cbar = 223, cfg = 243, cb = 245, con = 230 },
+    Main = { bar = "#e6e9c0", fg = "#3c3a0a", badge = "#79740e", on = "#fbf1c7", cbar = 230, cfg = 58, cb = 100, con = 230,
+      mid = "#baba79", mfg = "#2a2806", cmid = 144, cmfg = 58 },
+    Llm = { bar = "#cadbea", fg = "#0b2e3a", badge = "#076678", on = "#fbf1c7", cbar = 153, cfg = 23, cb = 24, con = 230,
+      mid = "#7cacbc", mfg = "#08242e", cmid = 109, cmfg = 23 },
+    Iface = { bar = "#e7cfdc", fg = "#3a1530", badge = "#8f3f71", on = "#fbf1c7", cbar = 225, cfg = 53, cb = 96, con = 230,
+      mid = "#c290ad", mfg = "#2e0f24", cmid = 139, cmfg = 53 },
+    Dash = { bar = "#d5e6d3", fg = "#1d3b2a", badge = "#427b58", on = "#fbf1c7", cbar = 194, cfg = 22, cb = 29, con = 230,
+      mid = "#9cc3a4", mfg = "#10261a", cmid = 108, cmfg = 22 },
+    Stats = { bar = "#f2e5bc", fg = "#5a4209", badge = "#b57614", on = "#fbf1c7", cbar = 230, cfg = 94, cb = 136, con = 230,
+      mid = "#dab979", mfg = "#3d2c05", cmid = 180, cmfg = 58 },
+    StatsOff = { bar = "#ebdbb2", fg = "#7c6f64", badge = "#928374", on = "#fbf1c7", cbar = 223, cfg = 243, cb = 245, con = 230,
+      mid = "#c7b899", mfg = "#4a4038", cmid = 144, cmfg = 238 },
   } or {
-    Main = { bar = "#32361a", fg = "#e0e8b0", badge = "#b8bb26", on = "#1d2021", cbar = 58, cfg = 187, cb = 142, con = 234 },
-    Llm = { bar = "#2a3b48", badge = "#83a598", on = "#1d2021", cbar = 17, cb = 109, con = 234 },
-    Iface = { bar = "#43304a", badge = "#d3869b", on = "#1d2021", cbar = 53, cb = 175, con = 234 },
-    Dash = { bar = "#263b30", fg = "#cfe8d0", badge = "#8ec07c", on = "#1d2021", cbar = 22, cfg = 194, cb = 108, con = 234 },
-    Stats = { bar = "#3c3418", fg = "#f2e5bc", badge = "#fabd2f", on = "#1d2021", cbar = 58, cfg = 230, cb = 214, con = 234 },
-    StatsOff = { bar = "#32302f", fg = "#a89984", badge = "#7c6f64", on = "#1d2021", cbar = 236, cfg = 246, cb = 243, con = 234 },
+    Main = { bar = "#32361a", fg = "#e0e8b0", badge = "#b8bb26", on = "#1d2021", cbar = 58, cfg = 187, cb = 142, con = 234,
+      mid = "#5a5e1e", mfg = "#f0f4c8", cmid = 58, cmfg = 230 },
+    Llm = { bar = "#2a3b48", fg = "#d5e4ee", badge = "#83a598", on = "#1d2021", cbar = 17, cfg = 189, cb = 109, con = 234,
+      mid = "#455b60", mfg = "#e4eff6", cmid = 66, cmfg = 195 },
+    Iface = { bar = "#43304a", fg = "#f0d8e8", badge = "#d3869b", on = "#1d2021", cbar = 53, cfg = 225, cb = 175, con = 234,
+      mid = "#7a5266", mfg = "#f6e4ee", cmid = 96, cmfg = 225 },
+    Dash = { bar = "#263b30", fg = "#cfe8d0", badge = "#8ec07c", on = "#1d2021", cbar = 22, cfg = 194, cb = 108, con = 234,
+      mid = "#456b52", mfg = "#e6f4e2", cmid = 65, cmfg = 194 },
+    Stats = { bar = "#3c3418", fg = "#f2e5bc", badge = "#fabd2f", on = "#1d2021", cbar = 58, cfg = 230, cb = 214, con = 234,
+      mid = "#755d1f", mfg = "#fbf0d0", cmid = 94, cmfg = 230 },
+    StatsOff = { bar = "#32302f", fg = "#a89984", badge = "#7c6f64", on = "#1d2021", cbar = 236, cfg = 246, cb = 243, con = 234,
+      mid = "#48433f", mfg = "#d5c4a1", cmid = 238, cmfg = 187 },
   }
   local b = P.Main
   d("PtrmPrompt", { bg = b.badge, fg = b.on, bold = true, ctermbg = b.cb, ctermfg = b.con, cterm = { bold = true } })
   d("PtrmPromptInv", { bg = b.bar, fg = b.badge, bold = true, ctermbg = b.cbar, ctermfg = b.cb, cterm = { bold = true } })
+  local function dark(p)
+    if light then return { bg = p.fg, fg = p.bar, bold = true, ctermbg = p.cfg, ctermfg = p.cbar, cterm = { bold = true } } end
+    return { bg = p.on, fg = p.badge, bold = true, ctermbg = p.con, ctermfg = p.cb, cterm = { bold = true } }
+  end
   for name, p in pairs(P) do
     d("Ptrm" .. name .. "Bar", { bg = p.bar, fg = p.fg, ctermbg = p.cbar, ctermfg = p.cfg })
     d("Ptrm" .. name .. "Badge", { bg = p.badge, fg = p.on, bold = true, ctermbg = p.cb, ctermfg = p.con, cterm = { bold = true } })
+    d("Ptrm" .. name .. "Mid", { bg = p.mid, fg = p.mfg, bold = true, ctermbg = p.cmid, ctermfg = p.cmfg, cterm = { bold = true } })
+    d("Ptrm" .. name .. "Dark", dark(p))
   end
   d("PtrmDashSel", { link = "CursorLine" })
   -- DASH's HOSTS lines: the host name and the labels ' OS ' ' CPU ' ' MEM ' ' GPU ' in inverted colours (dark chips
@@ -221,6 +243,16 @@ local function row_port(line) -- the LOCAL_PORT of a table line (also ~~8090~~, 
   return cell and tonumber(cell:match("^[%s~#!%-]*(%d+)")) or nil
 end
 
+--- The key of a table line, as ptrm_core.row_key builds it: LOCAL_PORT|SSH_HOST|REMOTE_IP|REMOTE_PORT (the cells as
+--- written, trimmed). It tells apart the rows that share a LOCAL_PORT.
+local function row_key(line)
+  local port = row_port(line)
+  if not port then return nil end
+  local c = {}
+  for cell in (line:match("^%s*|(.*)$") or ""):gmatch("([^|]*)|") do c[#c + 1] = vim.trim(cell) end
+  return string.format("%d|%s|%s|%s", port, c[1] or "", c[3] or "", c[4] or "")
+end
+
 -- ---------------------------------------------------------------- buffers
 local function scroll_to_end(buf)
   for _, w in ipairs(api.nvim_list_wins()) do
@@ -305,44 +337,57 @@ local function net_state()
 end
 local function joined() return net_state().joined == true end
 
-local ICON = { up = "✅", loading = "⏳", down = "🟠", lost = "❌", off = "⚪", busy = "⛔", ["local"] = "🏠", other = "🔀",
-  stalled = "⌛", error = "❗", unlisted = "🔀", disabled = "🚫" }
+local function nn(v) return v ~= nil and v ~= vim.NIL and v ~= "" end
 
-local function counts_text(c)
-  local parts = {}
-  for _, k in ipairs({ "up", "loading", "local", "down", "stalled", "error", "lost", "busy", "other", "unlisted", "off", "disabled" }) do
-    if type(c) == "table" and (c[k] or 0) > 0 then parts[#parts + 1] = ICON[k] .. " " .. c[k] .. " " .. k end
-  end
-  return #parts > 0 and table.concat(parts, " · ") or "no rows"
-end
-
---- PTRM: the agent's status.
-local function main_status()
+--- What powers ptrm: its LLM (⚡ :8080; ⚡ host:port when it is not on this machine), ⚡ unpowered while it does not
+--- answer.
+local function power_text()
   local st = S and S.state or {}
-  local parts = {}
-  parts[1] = st.busy and ("● " .. tostring(st.phase or "busy")) or (S and S.job and "○ idle" or "✖ stopped")
-  if (st.queue or 0) > 0 then parts[#parts + 1] = st.queue .. " queued" end
-  if st.auto then parts[#parts + 1] = "AUTO" end
-  if st.heal == false then parts[#parts + 1] = "no healing" end
-  if not joined() then parts[#parts + 1] = "🌐 off" end
-  if st.approval and st.approval ~= vim.NIL then parts[#parts + 1] = "❓ y/n/a" end
-  return table.concat(parts, " · ")
+  if not nn(st.model) then return "⚡ unpowered" end
+  local llm = nn(st.llm) and tostring(st.llm) or ""
+  return "⚡ " .. (llm:gsub("^localhost:", ":"):gsub("^127%.0%.0%.1:", ":"))
 end
 
-local function net_status()
+-- The headers of PTRM, LLM and IFACE as chips: {text, "Mid" | "Dark" | "Bar", shrinks}; the Bar runs on to the
+-- window's edge.
+--- PTRM: the agent's status · what powers it · the rest (queue, AUTO, healing off, network off, a question waiting).
+local function main_chips()
+  local st = S and S.state or {}
+  local rest = {}
+  if (st.queue or 0) > 0 then rest[#rest + 1] = st.queue .. " queued" end
+  if st.auto then rest[#rest + 1] = "AUTO" end
+  if st.heal == false then rest[#rest + 1] = "no healing" end
+  if not joined() then rest[#rest + 1] = "🌐 off" end
+  if nn(st.approval) then rest[#rest + 1] = "❓ y/n/a" end
+  return {
+    { st.busy and ("● " .. tostring(st.phase or "busy")) or (S and S.job and "○ idle" or "✖ stopped"), "Mid" },
+    { power_text(), "Dark" },
+    { table.concat(rest, " · "), "Bar", true },
+  }
+end
+
+--- LLM: the model · what powers ptrm · 💭 when the thinking is streamed.
+local function llm_chips()
+  local st = S and S.state or {}
+  return {
+    { nn(st.model) and fn.fnamemodify(tostring(st.model), ":t") or "not reachable", "Mid", true },
+    { power_text(), "Dark" },
+    { st.think == true and "💭 thinking" or "", "Bar" },
+  }
+end
+
+--- IFACE: ptrm's name on the network · the network · its state and members.
+local function iface_chips()
   local net = net_state()
-  return "🌐 @" .. tostring(net.name) .. " " .. (net.connected and ("on " .. tostring(net.network)) or "connecting")
-    .. " [" .. tostring(net.state) .. "]" .. ((net.members and net.connected) and (" · " .. net.members .. " members") or "")
+  return {
+    { "🌐 @" .. tostring(net.name), "Mid" },
+    { net.connected and ("on " .. tostring(net.network)) or "connecting", "Dark" },
+    { "[" .. tostring(net.state) .. "]" .. ((net.members and net.connected) and (" · " .. net.members .. " members") or ""),
+      "Bar", true },
+  }
 end
 
-local function llm_status()
-  local st = S and S.state or {}
-  local model = st.model
-  return "raw output" .. (st.think == true and " · 💭 thinking" or "") .. ((st.llm and st.llm ~= vim.NIL) and (" · " .. tostring(st.llm)) or "")
-    .. ((model and model ~= vim.NIL) and (" · " .. fn.fnamemodify(tostring(model), ":t")) or " · not reachable")
-end
-
-local STATUS = { chat = main_status, log = llm_status, iface = net_status }
+local CHIPS = { chat = main_chips, log = llm_chips, iface = iface_chips }
 
 local function fit(s, width)
   if fn.strdisplaywidth(s) <= width then return s end
@@ -351,9 +396,24 @@ local function fit(s, width)
   return fn.strcharpart(s, 0, n) .. "…"
 end
 
-local function bar(color, badge, text, w)
-  local room = api.nvim_win_get_width(w) - fn.strdisplaywidth(badge) - 3
-  return "%#Ptrm" .. color .. "Badge# " .. esc(badge) .. " %#Ptrm" .. color .. "Bar# " .. esc(fit(text, math.max(1, room)))
+--- A header: the badge, then chips (see main_chips); the part that shrinks takes what the others leave; the Bar's
+--- colour runs on to the window's edge.
+local function chips(color, badge, parts, w)
+  local head = " " .. badge .. " "
+  local fixed = fn.strdisplaywidth(head)
+  for _, p in ipairs(parts) do
+    if p[1] ~= "" and not p[3] then fixed = fixed + fn.strdisplaywidth(" " .. p[1] .. " ") end
+  end
+  local out, last = { "%#Ptrm" .. color .. "Badge#" .. esc(head) }, "Badge"
+  for _, p in ipairs(parts) do
+    if p[1] ~= "" then
+      local text = p[3] and fit(p[1], math.max(1, api.nvim_win_get_width(w) - fixed - 2)) or p[1]
+      out[#out + 1] = "%#Ptrm" .. color .. p[2] .. "# " .. esc(text) .. " "
+      last = p[2]
+    end
+  end
+  if last ~= "Bar" then out[#out + 1] = "%#Ptrm" .. color .. "Bar#" end
+  return table.concat(out)
 end
 
 local function stats_of_win(w)
@@ -377,13 +437,15 @@ local function refresh_bars()
   if not S then return end
   for _, key in ipairs(BOTTOM) do
     local w = S.wins[key]
-    if valid_win(w) then vim.wo[w].winbar = bar(COLOR[key], BADGE[key], STATUS[key](), w) end
+    if valid_win(w) then vim.wo[w].winbar = chips(COLOR[key], BADGE[key], CHIPS[key](), w) end
   end
   local w = S.wins.dash
   if valid_win(w) then
+    -- DASH · the table file · ⇄n (the rows up: answering through their tunnel), then the bar to the edge
     local st = S.state or {}
-    local file = st.table and st.table ~= vim.NIL and fn.fnamemodify(tostring(st.table), ":t") or "ptrm.md"
-    vim.wo[w].winbar = bar("Dash", "DASH", counts_text(st.counts) .. " · " .. file, w)
+    local file = nn(st.table) and fn.fnamemodify(tostring(st.table), ":t") or "ptrm.md"
+    local up = type(st.counts) == "table" and tonumber(st.counts.up) or 0
+    vim.wo[w].winbar = chips("Dash", "DASH", { { file, "Mid", true }, { "⇄" .. up, "Dark" } }, w)
   end
   for _, sw in ipairs(pane_wins()) do
     if valid_win(sw) then
@@ -403,11 +465,14 @@ local function refresh_bars()
         local live = st.job ~= nil
         vim.wo[sw].winhighlight = live and "WinBar:PtrmStatsBar,WinBarNC:PtrmStatsBar"
           or "WinBar:PtrmStatsOffBar,WinBarNC:PtrmStatsOffBar"
-        vim.wo[sw].winbar = bar(live and "Stats" or "StatsOff", "STATS", st.title
-          .. (live and "" or (" · exited " .. tostring(st.code or "") .. " · R restart · x close")), sw)
+        -- STATS · <user>@<host> · tool · ● live / ○ exited (the whole header greys when the monitor has exited)
+        vim.wo[sw].winbar = chips(live and "Stats" or "StatsOff", "STATS", {
+          { tostring(st.title), "Mid", true },
+          { live and "● live" or ("○ exited" .. (st.code ~= nil and (" " .. tostring(st.code)) or "")), "Dark" },
+        }, sw)
       else
         vim.wo[sw].winhighlight = "WinBar:PtrmStatsBar,WinBarNC:PtrmStatsBar"
-        vim.wo[sw].winbar = bar("Stats", "STATS", "live monitors (s on a DASH row · S this machine · :PtrmStats)", sw)
+        vim.wo[sw].winbar = chips("Stats", "STATS", { { "no monitor yet", "Mid", true } }, sw)
       end
     end
   end
@@ -744,12 +809,17 @@ end
 local function mark_table(path, marks)
   if not path or path == vim.NIL then return end
   local full = fn.fnamemodify(tostring(path), ":p")
-  local by = {}
-  for _, m in ipairs(marks or {}) do by[tonumber(m.port)] = m end
+  local by, by_key = {}, {} -- a row by its key, else by its port (only a port on one row: an edited line)
+  for _, m in ipairs(marks or {}) do
+    if m.key and m.key ~= vim.NIL then by_key[m.key] = m end
+    local p = tonumber(m.port)
+    by[p] = by[p] == nil and m or false
+  end
   for _, b in ipairs(api.nvim_list_bufs()) do
     if api.nvim_buf_is_loaded(b) and api.nvim_buf_get_name(b) ~= "" and fn.fnamemodify(api.nvim_buf_get_name(b), ":p") == full then
       api.nvim_buf_clear_namespace(b, NS_TABLE, 0, -1)
       local in_table = false
+      local seen = {} -- row keys met so far: an exact copy of a row gets #n, as in ptrm_core
       for i, line in ipairs(api.nvim_buf_get_lines(b, 0, -1, false)) do
         if not line:match("^%s*|") then
           in_table = false
@@ -763,7 +833,15 @@ local function mark_table(path, marks)
           end
           local function text(ci) return cells[ci] and line:sub(cells[ci][1], cells[ci][2]) or "" end
           if vim.trim(text(1)):upper() == "SSH_HOST" then in_table = true end
-          local m = in_table and by[tonumber(text(2):match("^[%s~#!%-]*(%d+)") or "")]
+          local m
+          if in_table then
+            local k = row_key(line)
+            if k then
+              seen[k] = (seen[k] or 0) + 1
+              if seen[k] > 1 then k = k .. "#" .. seen[k] end
+            end
+            m = (k and by_key[k]) or by[tonumber(text(2):match("^[%s~#!%-]*(%d+)") or "")] or nil
+          end
           local function paint(ci, group)
             local t = text(ci)
             local a = t:find("%S")
@@ -775,7 +853,8 @@ local function mark_table(path, marks)
           end
           if m then
             if m.host_off then paint(1, "PtrmPortOff") end -- its host is disabled (Xh)
-            if m.disabled then paint(2, "PtrmPortOff") elseif m.up then paint(2, "PtrmPortUp") end
+            if m.disabled or m.host_off then paint(2, "PtrmPortOff") elseif m.up then paint(2, "PtrmPortUp")
+            elseif m.conflict then paint(2, "DiagnosticError") end -- another enabled row has the port
             if m.differs and text(4):match("%d") then paint(4, "PtrmPortDiff") end
           end
         end
@@ -933,8 +1012,12 @@ local function context(win)
     ctx.buffer = api.nvim_buf_get_name(buf)
     ctx.line = api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
     ctx.port = row_port(ctx.line)
+    ctx.row = row_key(ctx.line)
   end
-  if S and S.dash_sel and S.dash_sel.port then ctx.dash_port = S.dash_sel.port end
+  if S and S.dash_sel and S.dash_sel.port then
+    ctx.dash_port = S.dash_sel.port
+    ctx.dash_row = S.dash_sel.row
+  end
   return ctx
 end
 
@@ -1081,7 +1164,7 @@ function M._dash_keys(b)
       if not r then return notify("no port or host on this line") end
       if need == "port" and not r.port then return notify("no port on this line") end
       if need == "host" and not r.host then return notify("no host on this line") end
-      send({ t = "op", op = name, port = r.port, host = r.host })
+      send({ t = "op", op = name, port = r.port, host = r.host, row = r.row })
     end
   end
   vim.keymap.set("n", "<CR>", function()
@@ -1098,7 +1181,7 @@ function M._dash_keys(b)
   vim.keymap.set("n", "X", function()
     local r = dash_row()
     if not r then return notify("no port or host on this line") end
-    if r.port then return send({ t = "op", op = "disable", port = r.port }) end
+    if r.port then return send({ t = "op", op = "disable", port = r.port, row = r.row }) end
     send({ t = "op", op = "disable_host", host = r.host })
   end, ow)
   vim.keymap.set("n", "Xh", function()
@@ -1296,18 +1379,25 @@ end
 --- or DASH), else ask.
 function M.port_op(op, port, extra)
   local p = tonumber(port)
+  local row -- the row's key: a port on several rows names one of them
+  if not p and op == "disable" and (port or ""):match("^%s*%d+%s*[@#]") then -- :PtrmDisable 8090@serena / 8090#2
+    if ensure_started() then
+      send({ t = "input", text = ((extra or {}).on == false and "===on " or "===off ") .. vim.trim(port) })
+    end
+    return
+  end
   if not p then
     if S and S.bufs and api.nvim_get_current_buf() == S.bufs.dash then
       local r = dash_row()
-      p = r and r.port
+      p, row = r and r.port, r and r.row
     else
-      p = row_port(api.nvim_get_current_line())
+      p, row = row_port(api.nvim_get_current_line()), row_key(api.nvim_get_current_line())
     end
   end
   local function go(v)
     v = tonumber(v)
     if not v then return end
-    if ensure_started() then send(vim.tbl_extend("force", { t = "op", op = op, port = v }, extra or {})) end
+    if ensure_started() then send(vim.tbl_extend("force", { t = "op", op = op, port = v, row = row }, extra or {})) end
   end
   if p then return go(p) end
   vim.ui.input({ prompt = "ptrm: " .. op .. " which local port? " }, go)

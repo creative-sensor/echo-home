@@ -3,7 +3,11 @@
 " there. The rows of the table (~/echo-home/.vim/pages/<hostname>.ptrm.md, else ptrm.md) map localhost:<LOCAL_PORT>
 " to <REMOTE_IP>:<REMOTE_PORT> through <SSH_HOST>; at start ptrm brings every row up, in the table's order, except
 " the disabled ones (LOCAL_PORT written ~~8090~~, or #8090 / 8090 disabled; X in DASH, ===off 8090): ptrm leaves those
-" alone — no bring-up, healing, incident or teach — though you can still open one by hand. Empty
+" alone — no bring-up, healing, incident or teach — though you can still open one by hand. Several rows may have
+" the same LOCAL_PORT (the same service on other hosts, as alternatives): one port holds one tunnel, so keep one of
+" them enabled and disable the others (X on the row; ===off 8090@serena or 8090#2). Two enabled rows on a port:
+" 💥 conflict — ptrm keeps the one that is up (else the one live before, else the first) and leaves the other alone.
+" Disabling a host disables the rows that name it (~~port~~ in the table); enabling it enables just those again. Empty
 " cells: SSH_HOST → ptrm chooses a host from its inventory (the one that serves or knows how to start what NOTES says,
 " with the capacity, answering now; DASH shows ~host), REMOTE_IP → 127.0.0.1, REMOTE_PORT → LOCAL_PORT. NOTES says
 " what is expected there (llm/gemma-4 e2b q8): ptrm recalls from it the recipe or the procedure that brought it up
@@ -78,20 +82,28 @@ map ptrmq : PtrmQuit<CR>
 "  <user>@<host>. Below: PTRM (actions and chat, your input on its last line) · LLM (the LLM output, its thinking
 "  first in dim italics after 💭, :hi PtrmThink; ===T or --no-think turns thinking off) · IFACE (the network, only
 "  while joined).
+"  Pane headers are chips — the badge, a lighter chip, an inverted one, then the strip: PTRM · ○ idle / ● what it does ·
+"  ⚡ :8080 (its LLM; ⚡ unpowered) · queue, AUTO … | LLM · the model · ⚡ … · 💭 | DASH · the table file · ⇄n (rows up)
+"  | STATS · <user>@<host> · tool · ● live / ○ exited (grey) | IFACE · @name · the network · state (:hi PtrmMainMid,
+"  PtrmMainDark, PtrmDashMid … to recolour).
 "- States: ✅ up (answers; llm/ rows: the model) · ⏳ loading (HTTP 503) · 🟠 down (the tunnel works, nothing answers
 "  behind it: the service is down on the host) · ⌛ stalled · ❗ error · ❌ lost (ptrm keeps it open and its ssh died:
 "  healed with backoff) · ⚪ off · ⛔ busy (another local process holds the port) · 🏠 local · 🔀 other (a tunnel to
-"  another host/port, or one not in the table) · 🚫 disabled (the row or its host is disabled: ptrm leaves it alone).
+"  another host/port, or one not in the table) · 🚫 disabled (the row or its host is disabled: ptrm leaves it alone)
+"  · 💥 conflict (another enabled row has the same LOCAL_PORT and holds it: X the one you do not want).
 "- DASH keys: <CR> check the port (probe, who listens, the tunnel and its ssh log, memory; when it is not up: is the
 "  host reachable, does the service answer there) — on a HOSTS line: reach the host; on an INCIDENTS line: its
 "  diagnosis and checklist · D diagnose (the layer that broke, evidence, what ptrm can fix, the steps for you) ·
 "  B bring the row up (host choice, open, launch what NOTES recalls, else teach) · T teach (a terminal on the row's
 "  host: show ptrm how to start it; it learns from the commands once the service answers) ·
 "  X disable the row / enable it again (written ~~port~~ in the table; enabled again, ptrm brings it up; on a HOSTS
-"  line: the host) · Xh disable / enable the host of the line: ptrm stops using it — its rows are left alone (host
-"  struck through in DASH and the table), it is never chosen for an empty SSH_HOST (rows ptrm had put there move to
-"  another host), its tunnels kept by ptrm close; enabled again, its rows come up (kept in this machine's memory of
-"  the host; X waits 'timeoutlen' for the h; ===off/===on <host>, :PtrmDisableHost/:PtrmEnableHost [host]) ·
+"  line: the host; a port on several rows: just the row of the line — disabling the live one closes its tunnel and
+"  brings up the next enabled row of the port) · Xh disable / enable the host of the line: ptrm stops using it —
+"  the rows that name it are disabled with it (~~port~~ in the table, host struck through in DASH and the table), it
+"  is never chosen for an empty SSH_HOST (rows ptrm had put there move to another host), its tunnels kept by ptrm
+"  close; enabled again, the rows disabled with it are enabled again and come up (a row you had disabled before stays
+"  disabled; a row of a disabled host cannot be enabled alone; kept in this machine's memory of the host; X waits
+"  'timeoutlen' for the h; ===off/===on <host>, :PtrmDisableHost/:PtrmEnableHost [host]) ·
 "  o open · x close · R reopen · s stats of the row's host · S stats of this machine · t a terminal on the host (a
 "  shell split off DASH, below it, named <user>@<host>, ready to type in: <C-\><C-n> back, x closes it; t again goes
 "  back to it; g:ptrm_term_height; its
@@ -126,7 +138,8 @@ map ptrmq : PtrmQuit<CR>
 "  its own tunnels, probing, discovering and editing the table do not ask.
 "- PTRM commands: ===r refresh · ===H healing on/off · ===s <words> search memory · ===i incidents · ===d <what you
 "  did> · ===b [port] bring up (all rows) · ===t teach terminals (===t <port> open, ===t x <port> close) ·
-"  ===off <port> disable a row · ===on <port> enable it · ===T LLM thinking on/off ·
+"  ===off <port> disable a row · ===on <port> enable it (a port on several rows: <port>@<host> or <port>#<n>) ·
+"  ===off/===on <host> the host and its rows · ===T LLM thinking on/off ·
 "  ==== reset the context · ===x cancel · ===h help.  :PtrmBringup / :PtrmTeach / :PtrmDisable / :PtrmEnable [port]
 "  from the table too.
 "- Intelligence Network: ptrmj joins echo-net as @ptrm (g:inet_agents.ptrm in vimpage_inet, optional). Agents can
