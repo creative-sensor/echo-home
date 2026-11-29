@@ -24,8 +24,8 @@ esac
 # Find latest/version directory
 if [[ -n "$LLAMACPP_VERSION" ]]; then
     SERVER="$SERVER/$LLAMACPP_VERSION"
-else
-    SERVER=$(find "$SERVER" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+#else
+#    SERVER=$(find "$SERVER" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
 fi
 
 if [[ ! -x "$SERVER/$EXE" ]]; then
