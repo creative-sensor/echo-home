@@ -1,6 +1,6 @@
 helm: [4.2.0, "https://get.helm.sh/helm-v4.2.0-windows-amd64.zip", {"suffix": "zip"}]
 nvim: [0.11.6, "https://github.com/neovim/neovim/releases/download/v0.11.6/nvim-win64.msi", {"suffix": "msi"}]
-neovide: [0.14.0, "https://github.com/neovide/neovide/releases/download/0.14.0/neovide.msi", {"suffix": "msi"}]
+neovide: [0.16.2, "https://github.com/neovide/neovide/releases/download/0.16.2/neovide.msi", {"suffix": "msi"}]
 p7zip: [2201, "https://www.7-zip.org/a/7z2201-x64.exe"]
 python: [3.13.12, "https://www.python.org/ftp/python/3.13.12/python-3.13.12-embed-amd64.zip", {"suffix": "zip"}]
 pip: [3.8, "https://bootstrap.pypa.io/pip/3.8/get-pip.py", {"suffix": "py"}]
