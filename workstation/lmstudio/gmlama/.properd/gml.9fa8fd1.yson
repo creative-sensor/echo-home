@@ -1,0 +1,48 @@
+# --------
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: ["GPU/GXC" , "-b 512 -ub 512 -c 32768 -ctk q4_0 -ctv q4_0 -fa on -ngl all -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B_q4_0-it","","Vulkan0"]
+ggml-org/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-Q8_0.gguf: []
+lmstudio-community/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-Q4_K_M.gguf: []
+lmstudio-community/gemma-4-E4B-it-GGUF/gemma-4-e4b-it-Q4_K_M.gguf: []
+ggml-org/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-f16.gguf: []
+ggml-org/gemma-4-E4B-it-GGUF/gemma-4-e4b-it-f16.gguf: []
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-26B-A4B-it-QAT-GGUF/gemma-4-26B-A4B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-12B-it-QAT-GGUF/gemma-4-12B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-E2B-it-QAT-GGUF/gemma-4-E2B-it-QAT-Q4_0.gguf: ["GPU/8090" , "-c 32768 -ctk q4_0 -ctv q4_0  -ngl all -kvo -lm none --port 8090 ","","Vulkan0"]
+ggml-org/gemma-4-12B-it-GGUF/gemma-4-12B-it-Q8_0.gguf: []
+ggml-org/gemma-4-12B-it-GGUF/gemma-4-12B-it-Q4_K_M.gguf: []
+lmstudio-community/gemma-4-E2B-it-GGUF/gemma-4-e2b-it-Q8_0.gguf: []
+lmstudio-community/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-Q4_K_M.gguf: []
+lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf: []
+empero-ai/Qwen3.8-9B-Distill-GGUF/Qwen3.8-9B-Q8_0.gguf: []
+ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf: []
+lmstudio-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf: []
+google/gemma-4-E2B-it-qat-q4_0-gguf/gemma-4-E2B_q4_0-it.gguf: []
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: ["GPU/Agent8909" , "-b 2048 -ub 2048 -c 65536 -ctk q4_0 -ctv q4_0 --port 8909"]
+google/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf: ["GPU/8912" , "-b 256 -ub 256 -c 16384 -ctk q4_0 -ctv q4_0   -ngl all -kvo -lm none --port 8912  --repeat-penalty 1.1 --repeat-last-n 4096 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-12b-it-qat-q4_0","","Vulkan1"]
+google/gemma-4-26B-A4B-it-qat-q4_0-gguf/gemma-4-26B_q4_0-it.gguf: ["Agent8911" , "-c 65536 -ctk q4_0 -ctv q4_0  -nkvo -lm none --port 8911 "]
+google/gemma-4-31B-it-qat-q4_0-gguf/gemma-4-31B_q4_0-it.gguf: []
+llmfan46/gemma-4-12B-coder-fable5-composer2.5-v1-uncensored-heretic-GGUF/gemma-4-12B-coder-fable5-composer2.5-v1-uncensored-heretic-Q8_0.gguf: []
+lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q8_0.gguf: []
+ggml-org/OpenJev-GGUF/OpenJev-Q8_0.gguf: []
+
+
+lmstudio-community/gemma-4-31B-it-GGUF/gemma-4-31B-it-Q8_0.gguf: []
+ggml-org/gemma-4-31B-it-GGUF/gemma-4-31B-it-BF16.gguf: []
+---- TEST ----
+
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: ["Agent8909" , "-b 2048 -ub 2048 -c 65536 -ctk q4_0 -ctv q4_0 -nkvo -lm none --port 8909"]
+
+lmstudio-community/gemma-4-E2B-it-QAT-GGUF/gemma-4-E2B-it-QAT-Q4_0.gguf: ["GPU/Agent8090" , "-c 65536 -ctk q4_0 -ctv q4_0  -ngl all -kvo -lm none --port 8090 "]
+
+google/gemma-4-26B-A4B-it-qat-q4_0-gguf/gemma-4-26B_q4_0-it.gguf: ["GPU/Agent8911" , "-c 65536 -ctk q4_0 -ctv q4_0  -cmoe -ngl 10 -kvo -lm none --port 8911 --repeat-penalty 1.1 --repeat-last-n 8192 ","","Vulkan1"]
+
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: ["GPU/AgentGXC" , "-b 512 -ub 512 -c 32768 -ctk q4_0 -ctv q4_0 -fa on -ngl all -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B_q4_0-it","","Vulkan0"]
+
+---- TEST.end ----
+---- NAMED ----
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: ["GPU/LYNH_CAT4" , "-b 512 -ub 512 -c 32768 -ctk q4_0 -ctv q4_0 -fa on -ngl all -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B_q4_0-it","","Vulkan0"]
+google/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf: ["GPU/L512_VEGA" , "-b 256 -ub 256 -c 16384 -ctk q4_0 -ctv q4_0   -ngl all -kvo -lm none --port 8081  --repeat-penalty 1.1 --repeat-last-n 4096 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-12b-it-qat-q4_0","","Vulkan1"]
+google/gemma-4-26B-A4B-it-qat-q4_0-gguf/gemma-4-26B_q4_0-it.gguf: ["GPU/L264_wing" , "-b 256 -ub 256 -c 16384 -ctk q4_0 -ctv q4_0  -ngl all -kvo -lm none --port 8911 --repeat-penalty 1.1 --repeat-last-n 8192 ","","Vulkan1,Vulkan0"]
+---- NAMED.end ----
