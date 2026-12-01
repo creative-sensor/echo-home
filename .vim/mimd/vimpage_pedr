@@ -1,0 +1,120 @@
+"-------- [PEDR] pedrive's redundancy manager: every sha256 entry, its replicas on the extents --------
+" pedrive (~/echo-home/agilite/pedrive) keeps data on EXTENTS: file systems labelled DATUM_XXXX on physical drives that
+" are plugged in now and then. pedr knows every content by its sha256 (an ENTRY) and every place that holds it (a
+" REPLICA: <EXTENT>/<path>); it scans a drive when it is plugged in, hashes what was never hashed, verifies, copies to
+" another DEVICE (two partitions of one disk are one device) and repairs — every copy read back from the medium before
+" it counts — and says which drive to plug in for the rest. Nothing is deleted: a version in the way of a copy and a
+" corrupt file go to the drive's attic (.pedrive.idx/attic/<sha256>).
+" The legacy scripts (.function/write, read, find-pfi …) keep working: pedr reads their pfi.yson.yaml and the
+" manifests they left on the drives as CLAIMS (unverified until pedr hashes them); ===e writes pfi.yson.yaml back.
+" Memory: ~/echo-home/memory/pedr/<wid>/ — journal.<host>.jsonl (this host's observations, append-only; the other
+"         hosts' journals come in through the drives), events.jsonl, imports.json, bak/ (before pedr rewrites
+"         extents.yaml or pfi.yson.yaml). Every drive pedr touches carries all journals and a pfi.yson.yaml snapshot
+"         in .pedrive.idx/ — any surviving drive tells where the other copies are.
+" Extents: pedr probes the drives as mkfs.pedrive does: <base>/DATUM_XXXX with base = $PEDRIVE_BASEDIR, else
+"          /run/media/$USER, else /mnt/chromeos/removable (on macOS, where mkfs.pedrive does not run: /Volumes), each
+"          label of extents.yaml at <base>/<label>/.pedrive, and on Windows the drives by volume label. $PEDR_XBASE is
+"          a second place it looks (a test bed). The label is the mount's name. LABEL=PATH with --mount and the
+"          legacy .properd/ntfs still count. A DATUM folder there without .pedrive is shown, never written (a in
+"          EXTENTS makes it an extent). A drive that is not in extents.yaml gets no line there by itself: pedr keeps
+"          what it learns about it in its memory (extents.local.json) until + in EXTENTS adds it.
+" Volume:  $PEDRIVE_VOLUME (as for the legacy scripts; default <pedrive>/.cache/volume): its folders with a
+"          .properd/pedrive.yaml (bundle: true / manifest: true) are what a sync (===p, :PedrSync) stores.
+" Test bed: python ~/echo-home/.vim/mimd/pedr/pedr_fake.py [--reset] — fake volume ~/tmp/gedrive-test, fake drives
+"          ~/tmp/gedrive-xbase (DATUM_TST1..4, DATUM_TSTX bare), a sample pfi.yson.yaml; `pedr_fake.py rot <file>`
+"          corrupts a file silently. Uncomment the two $… lines below to use it.
+" Code: ~/echo-home/.vim/mimd/pedr (pedr.lua · pedr.py · pedr_core.py · pedr_iface.py · pedr_fake.py)
+" Shell: python ~/echo-home/.vim/mimd/pedr/pedr_core.py status|extents|entries [q] [--status S]|entry <ref>|plan|
+"        scan [E]|verify <ref|E|pending>|scrub [--gb N]|replicate <ref> [--to E]|repair <ref>|put <subpath>|sync|
+"        volume|pfi|fetch <ref> [--unpack]|adopt <E>|enroll <E>|device <E> <name>|location <E> <name>|note|want|forget|
+"        import|export|history
+"let $PEDR_XBASE = expand('~/tmp/gedrive-xbase')      " a second place to look for DATUM_XXXX folders (test bed)
+"let $PEDRIVE_BASEDIR = '/media/' . $USER             " drives mounted elsewhere than mkfs.pedrive's default
+"let $PEDRIVE_VOLUME = expand('~/tmp/gedrive-test')   " the volume a sync stores (default <pedrive>/.cache/volume)
+let g:pedr_python = 'python'
+let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
+"let g:pedr_args = ['--port', 'gml8']                          " the LLM gml8 provides (its bus), else LMSH_PORT
+"let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--copies', '3']     " copies wanted by default (2)
+"let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--autohash']        " hash the new files of a plugged drive
+"let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-autoscan']     " no scan when a drive is plugged in
+"let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--mount', 'DATUM_GRXX=/data/grxx']  " one mounted elsewhere
+"let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--pfi-readonly']   " never write pfi.yson.yaml (===e does)
+"let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--stale-days', '180']  " re-verify after 180 days (365)
+"let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']       " no LLM thinking (faster turns)
+"let g:pedr_home = '~/echo-home/agilite/pedrive'
+"let g:pedr_memory = '~/echo-home/memory/pedr'
+"let g:pedr_pfi = '~/echo-home/agilite/pedrive/pfi.yson.yaml'   " the index the PFI pane shows (this default)
+"let g:pedr_pfi_width = 0.5       " PFI's share of the top row (ENTRY over EXTENTS take the rest)
+"let g:pedr_bottom_height = 0.3   " PEDR / LLM / IFACE row: rows, or a fraction of the screen
+"let g:pedr_ext_height = 0.4      " EXTENTS: rows or a fraction of the right column (default: its lines, ≤ 45%)
+"let g:pedr_toggle_key = '<M-e>'  " go to the pedr tab / back, from normal, insert and terminal mode
+
+function! PedrLoad()
+  if luaeval('package.loaded.pedr == nil')
+    let g:pedr_no_autostart = 1
+    silent source ~/echo-home/.vim/mimd/pedr/pedr.lua
+    unlet g:pedr_no_autostart
+  endif
+endfunction
+
+map pedr1 : silent source ~/echo-home/.vim/mimd/pedr/pedr.lua<CR>
+map pedrk : call PedrLoad()<CR>:PedrToggle<CR>
+map pedrs : call PedrLoad()<CR>:PedrScan<CR>
+map pedrp : call PedrLoad()<CR>:PedrPlan<CR>
+map pedrv : call PedrLoad()<CR>:PedrSync<CR>
+map pedrf : call PedrLoad()<CR>:Pedr<CR>:PedrFilter<CR>
+map pedrj : call PedrLoad()<CR>:InetJoin pedr<CR>
+map pedrl : InetLeave pedr<CR>
+map pedrq : PedrQuit<CR>
+
+"HELP:
+"- pedr1 starts pedr and opens its tab; pressed again it goes to the tab (pedrk: there / back). pedrs scans the
+"  mounted extents, pedrv syncs the volume to them, pedrp says what to do and which drives to plug in, pedrf sets
+"  what ]] / [[ jump to in PFI, pedrq stops pedr.
+"- The tab: PFI (pfi.yson.yaml itself — g:pedr_pfi, default ~/echo-home/agilite/pedrive/pfi.yson.yaml — with line
+"  numbers, one line per sha256: <sha256>: {"pfi":[replicas],"date":..}; at the right edge its status and copies:
+"  devices holding it / copies wanted, e.g. UNDER 1/2 · 1DISK = enough copies, but on one disk · 1LOC = enough
+"  devices, but all kept at one location. It is your file:
+"  edit it and :w, pedr reads it back. pedr keeps it current as the legacy write did: a line whose replicas differ
+"  from what pedr knows gets the real ones, new entries (a sync, a scan) are appended, a backup goes to the memory's
+"  bak/ first; while the buffer has unsaved edits pedr does not write it) · ENTRY (the entry under the cursor: its
+"  names, size, every replica — ✔ verified by pedr, ⟲ stale, ? claimed by an index — on which device, mounted or not;
+"  PROBLEMS: ✘ corrupt, ⌫ gone, ⇄ disputed, ↻ a newer version took the path; NEXT: what a key does now or which drive
+"  to plug in; HISTORY) · EXTENTS (every drive of extents.yaml or seen: size, files, unhashed, device, @location; ON <free>
+"  while mounted, OFF <last seen> faint; ID ≠ a drive with this label but another id (clone, reformat), DUP 2 two
+"  mounts with one label, WID ≠ another pedrive's drive, MARKER ✗ a DATUM folder without .pedrive: pedr writes none
+"  of these) · PEDR (actions and chat, your input on its last line) · LLM (pedr's own LLM) · IFACE (the network).
+"- STATUS of an entry: BAD a replica is corrupt (pedr hashed other bytes with the same size and mtime) · LOST no copy
+"  left · UNDER fewer devices than wanted (2 by default; ===W * 3 for every entry, # in ENTRY for one, copies: N in a
+"  folder's pedrive.yaml; 1DISK: copies enough, but partitions of one disk, which count once) · 1LOC enough devices,
+"  but every drive holding it has the same location — a fire, a flood, a theft takes them all (only when every one
+"  has a location: extents.yaml {"location": "XYZ"}, optional; L in EXTENTS sets it) · MVER the latest of several
+"  versions found at its path (shown only then: VERSIONS in ENTRY lists them, the latest ★; the time of a version is
+"  its file's mtime) · OK · OLD an older version: every path it is at holds a newer one (a drive that missed the last
+"  write; the legacy write overwrote it in place elsewhere), or it is kept in an attic — no copies are wanted for it,
+"  unless you ask (# in ENTRY). Whether a copy was verified is no status: ✔ / ? / ⟲ on its replica line, v verifies,
+"  ===P lists the mounted copies to verify. Copies, repairs and syncs go to a drive of a location the entry is not
+"  at yet first; for a 1LOC entry c copies only to one at another location (or says which to plug in).
+"- PFI: the cursor picks the entry · <CR> ENTRY · ]] / [[ next / previous entry at risk (BAD LOST UNDER 1LOC MVER),
+"  or matching ===f <words · bad lost under 1disk 1loc mver ok old · DATUM_XXXX>. ENTRY: v verify (on a replica line: that
+"  one) · c copy · C choose the target · R repair · o fetch · y yank the sha256 · m note · # copies wanted · x forget
+"  the replica under the cursor in the catalog (the file stays) · a ask about it · <CR> on a VERSIONS line: go to it. EXTENTS: s scan · v hash its
+"  unhashed files · S scrub it · a adopt (an id into its .pedrive — a bare DATUM folder becomes an extent) · + add it to
+"  extents.yaml · d device (copies on one device count once: give the partitions of one disk the same device; a
+"  drive's .pedrive may say device: itself) · L location · <CR> its entries. Everywhere: <Tab>/<S-Tab> panes · i input ·
+"  <C-c> cancel · q back to your tab.
+"- Sync (===p, pedrv): every folder of $PEDRIVE_VOLUME with .properd/pedrive.yaml (bundle: true → one .tar.xz,
+"  .gpg with encrypt: <key>; manifest: true → its files) goes to extents of distinct devices, those already holding it
+"  first; ===V lists them: new · changed · synced. An unchanged folder is not built again (no changelog line): it only
+"  gets the copies it lacks. ===p <subpath> [copies] stores one folder (--force builds it anyway).
+"- A copy (c, put, repair) goes to <name>.pedr-part, is fsynced, read back from the drive past the page cache and
+"  hashed, then renamed; a different file at the target path moves to the attic first. fetch (o) copies a verified
+"  replica into .cache/volume/<path> (decrypts .gpg, extracts a bundle, like the legacy read).
+"- Ask in PEDR: "what is at risk?", "which drives should I plug in?", "copy everything under-replicated", "is
+"  Pictures/2022 safe?", "verify what DATUM_GRXX holds". Copies, repairs, puts and shell commands it decides ask y/n/a
+"  (===a, or autopilot.yaml pedr: allow: yes).
+"  ===s [E] scan · ===v <ref|E|pending> verify · ===S [GB] scrub · ===P plan · ===c <ref> [E] copy · ===R <ref> repair
+"  · ===V volume · ===p sync · ===p <subpath> [copies] put · ===o <ref> fetch · ===f <filter> · ===W <ref|*> <n> ·
+"  ===N <ref> <text> note · ===A <E> adopt · ===e write pfi.yson.yaml now · ===i import it again · ===T thinking ·
+"  ==== reset · ===x cancel · ===h help.
+"- Intelligence Network: pedrj joins echo-net as @pedr: "@pedr is Pictures/2022 safe?", "@pedr where is 884f43f6?".
