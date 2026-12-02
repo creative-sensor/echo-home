@@ -60,7 +60,7 @@ show_kanborg: set_workdir
 
 find_card: set_workdir
     # Description: Find current state of card or search for path of card
-    # Command: `find datum/$(date +%Y) | grep <CARD_NAME>`
+    # Command: `find datum/$(date +%Y) | grep -i <CARD_NAME>`
     # Success: Output datum/<YEAR>/<CURRENT_STATE>/<CARD_NAME>
     # Failure: No path to card is found
     # Output: path of card
