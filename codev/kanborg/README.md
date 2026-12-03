@@ -15,7 +15,6 @@
 - [datum/2026/WIP/KITE-25.md](datum/2026/WIP/KITE-25.md)   ```# cli : mistral-vibe```
 - [datum/2026/WIP/MDOS-22.md](datum/2026/WIP/MDOS-22.md)   ```# lang runtime : lua```
 - [datum/2026/WIP/VIM-31.md](datum/2026/WIP/VIM-31.md)   ```# vimpage : vllm```
-- [datum/2026/WIP/VIM-50.md](datum/2026/WIP/VIM-50.md)   ```# vimpage_geoy: living creature```
 - [datum/2026/WIP/VIM-51.md](datum/2026/WIP/VIM-51.md)   ```# vimpage_sgtr: singletron upgrade```
 
 ### 2 ON HOLD
@@ -193,6 +192,7 @@
 - [datum/2026/DONE/VIM-45.md](datum/2026/DONE/VIM-45.md)   ```# vimpage_disp: adaptive memory base```
 - [datum/2026/DONE/VIM-46.md](datum/2026/DONE/VIM-46.md)   ```# vimpage_ptrm: TUI upgrade```
 - [datum/2026/DONE/VIM-49.md](datum/2026/DONE/VIM-49.md)   ```# gml8: llm init```
+- [datum/2026/DONE/VIM-50.md](datum/2026/DONE/VIM-50.md)   ```# vimpage_geoy: living creature```
 
 ### 5 BACKLOG
 
