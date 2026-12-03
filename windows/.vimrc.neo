@@ -490,5 +490,7 @@ exec 'source '.g:MIMD_BASE."/vimpage_mksk"
 exec 'source '.g:MIMD_BASE."/vimpage_fllm"
 exec 'source '.g:MIMD_BASE."/vimpage_hbmx"
 exec 'source '.g:MIMD_BASE."/vimpage_disp"
+exec 'source '.g:MIMD_BASE."/vimpage_geoy"
+exec 'source '.g:MIMD_BASE."/vimpage_sgtr"
 
 

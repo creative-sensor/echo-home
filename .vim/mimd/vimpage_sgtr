@@ -1,0 +1,94 @@
+"-------- [SGTR] singletron 3.0: an SDLC team (plan · build · test) for one git folder, objectives in Memgraph --------
+" singletron (~/echo-home/workstation/lmstudio/singletron) works in ONE git repository, any language, on the local
+" LLM. Your request becomes an OBJECTIVE — a node in Memgraph (:Tron:TronObjective) — and singletron works toward it in
+" ITERATIONS of PLAN → BUILD → TEST, a few TURNS each (one JSON action per turn), so every prompt stays small. It knows
+" the turn budget and prepares the NEXT step on the last turn, so the work carries on in the next iteration or a later
+" session. It learns from failures and tests (lessons), revises the objective when you steer or the repository changes,
+" and records what it finds around the objective node (lessons, facts, your steering, files, tests, iterations).
+" ==== opens a new objective: the new node keeps a TAIL link to the last one and gets LINKS the graph finds useful
+" (past objectives, lessons, facts, files — of any repository). Edits are by symbol, syntax-checked and undone when the
+" check fails; it commits only files it wrote, only on green tests, never files holding your uncommitted edits.
+" Commands it runs need your y / n / a (a: always, for this repository) unless they are read-only or a test command the
+" repository suggests; g:sgtr_args '-y' (or ~/echo-home/autopilot.yaml `singletron: allow: yes`) approves all.
+" Memory: <repo>/.singletron/ (state.yaml, journal.jsonl → Memgraph, objectives/o<n>/card.yaml + trace.jsonl; kept
+"         out of git by .git/info/exclude) · Memgraph bolt://127.0.0.1:7687, space <repo>-<sha1(root)[:6]>.
+" Repository: the git folder of the file you are in when you press sgtr1 (else Neovim's cwd), or g:sgtr_repo, or a
+"         path in the args (:Sgtr ~/src/proj). One sgtr at a time: sgtrq, then sgtr1 elsewhere.
+" Each objective keeps its whole history in SGTR (objectives/o<n>/console.jsonl; older iterations are rebuilt from its
+" trace): the OBJECTIVES cursor shows it, and a line typed under it continues THAT objective — after aligning it with
+" what the other objectives did since (the thread after it, objectives touching its files, their commits: [ALIGN]).
+" Commands run on a terminal of their own: their output streams into a coloured box in SGTR (blue while it runs,
+" green on exit 0, red on a failure), a line typed meanwhile is the command's input, a password prompt asks hidden.
+" Code: ~/echo-home/.vim/mimd/sgtr — sgtr.lua · sgtr.py · sgtr_iface.py, and sgtr's own copy of singletron
+"       (singletron.py · tron_graph.py · tron_repo.py · tron_llm.py; the original in workstation/lmstudio/singletron
+"       is left as it is and shares the memory). The copy also runs in a terminal: python sgtr/singletron.py [PATH]
+let g:sgtr_python = 'python'
+let g:sgtr_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
+"let g:sgtr_args = ['--port', 'gml8']                                   " the LLM gml8 provides (its bus), else LMSH_PORT
+"let g:sgtr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--turns', '8']        " turns per iteration (12)
+"let g:sgtr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--iterations', '2']   " iterations per prompt (4)
+"let g:sgtr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']         " no LLM thinking (faster turns)
+"let g:sgtr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-commit']        " never git commit
+"let g:sgtr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '-y']                 " run every command without asking
+"let g:sgtr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-memgraph']      " the journal only
+"let g:sgtr_repo = '~/src/proj'          " always this git folder (default: the current file's)
+"let g:sgtr_bottom_height = 0.4          " SGTR / LLM / IFACE row: rows, or a fraction of the screen
+"let g:sgtr_card_width = 0.55            " OBJECTIVE's share of the top row (OBJECTIVES over GRAPH take the rest)
+"let g:sgtr_objs_height = 0.3            " OBJECTIVES: rows or a fraction of the right column (default: its lines, ≤ 35%)
+"let g:sgtr_toggle_key = '<M-s>'         " go to the sgtr tab / back, from normal, insert and terminal mode
+
+function! SgtrLoad()
+  if luaeval('package.loaded.sgtr == nil')
+    let g:sgtr_no_autostart = 1
+    silent source ~/echo-home/.vim/mimd/sgtr/sgtr.lua
+    unlet g:sgtr_no_autostart
+  endif
+endfunction
+
+map sgtr1 : silent source ~/echo-home/.vim/mimd/sgtr/sgtr.lua<CR>
+map sgtrk : call SgtrLoad()<CR>:SgtrToggle<CR>
+map sgtrn : call SgtrLoad()<CR>:SgtrNew<CR>
+map sgtrc : call SgtrLoad()<CR>:SgtrContinue<CR>
+map sgtrx : call SgtrLoad()<CR>:SgtrStop<CR>
+map sgtrd : call SgtrLoad()<CR>:SgtrDiff<CR>
+map sgtrj : call SgtrLoad()<CR>:InetJoin sgtr<CR>
+map sgtrl : InetLeave sgtr<CR>
+map sgtrq : SgtrQuit<CR>
+
+"HELP:
+"- sgtr1 starts singletron in the git folder of the file you are in and opens its tab; pressed again it goes to the
+"  tab (sgtrk: there / back). sgtrn: a new objective (the next line you type in SGTR) · sgtrc: continue the current
+"  objective · sgtrx: stop after this turn (it pauses; its next step is kept) · sgtrd: the repository's diff against
+"  HEAD in your tab · sgtrq stops sgtr.
+"- The tab: OBJECTIVE (the objective card: title, objective and criteria, request, plan ✔ ● ○ ✘, progress, next,
+"  tests, ALIGNED — what the other objectives did since it was last worked on —, lessons, your steering, files —
+"  <CR> opens one in your tab — and commits) · OBJECTIVES (every objective of the repository, newest first, ▶ the
+"  current one; at the right edge its status and iterations, then TEST PASS/FAIL; the cursor shows that objective in
+"  OBJECTIVE, SGTR and GRAPH — ◇ in their headers — and <CR> goes to it: it becomes current, aligned) · GRAPH (the
+"  objective's node in Memgraph: TAIL — the objectives before it, and after —, ALIGNED, LINKS recalled for it, then
+"  its edges: ITERATED LEARNED FOUND STEERED TOUCHED TESTED IN, and NEAR: two hops away) · SGTR (the objective's
+"  history: each iteration's header with its time, turn by turn the action ⚙, its reason and → result, each command
+"  in a box with its output; the input is the last line) · LLM (each call streamed, thinking dimmed) · IFACE (the
+"  Intelligence Network, only while joined). `.` in any pane: back to the current objective.
+"- Type a request: it becomes the objective (the first one, or after ====). While singletron works, a line steers it
+"  (it reads it at the next turn); when it is idle, a line steers and continues the current objective — under an
+"  achieved one it is a follow-up request (the objective is revised to take it in). Under another objective's
+"  history (the prompt chip turns purple) the line continues THAT objective: the running one stops after its turn.
+"  When it asks (❓ in SGTR's header, the prompt chip turns pink, Neovim tells you when you are elsewhere), the next
+"  line is the answer; an approval takes y / n / a.
+"- A command runs (⌨ in SGTR's header, the prompt chip turns blue): a line is its input (an empty one too), <C-d>
+"  ends its input, <C-c> interrupts it (twice: terminates it), ===c <text> steers the team instead; a password prompt
+"  (🔒) asks with hidden input. Its output: the first 200 lines, then the last 40 when it ends.
+"- Commands in SGTR: ==== [text] new objective · ===c [text] continue · ===x stop · ===s [n] status · ===l list ·
+"  ===g n go to objective n · ===t [cmd] show / set the test command · ===r [words] recall from the graph (all repos) ·
+"  ===i n iterations per prompt · ===n n turns per iteration · ===k thinking on/off · ===y auto-approve on/off ·
+"  ===d diff stat · ===m Memgraph sync · ===h help · ===nj [name] [purpose] / ===nl / ===ns <text> / ===nw network.
+"- Keys in the tab: <Tab>/<S-Tab> panes · q back to your tab · i input · <C-c> stop after this turn (a command
+"  running: interrupt it) · . the current objective. In OBJECTIVE, OBJECTIVES, GRAPH: n new objective · c continue
+"  (the objective shown) · x stop · s status · d diff stat · D the whole diff in your tab · / recall · r redraw ·
+"  <CR> (a file: open it; an objective: show it / OBJECTIVES: go to it).
+"- From anywhere: :SgtrAsk <text> (a request, steering, an answer, a === command) · :SgtrNew <text> ·
+"  :SgtrContinue [text] · :SgtrStop · :SgtrDiff · :Sgtr -f % (start with the current file in focus).
+"- The network: sgtrj joins as @sgtr (:InetJoin sgtr [name] [purpose…]), sgtrl leaves. Others may ask where the work
+"  stands, or steer it; a network message never starts work: steering goes to the running iteration, or waits on the
+"  objective for its next one, which you start.
