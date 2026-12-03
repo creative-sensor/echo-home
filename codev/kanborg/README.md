@@ -15,6 +15,8 @@
 - [datum/2026/WIP/KITE-25.md](datum/2026/WIP/KITE-25.md)   ```# cli : mistral-vibe```
 - [datum/2026/WIP/MDOS-22.md](datum/2026/WIP/MDOS-22.md)   ```# lang runtime : lua```
 - [datum/2026/WIP/VIM-31.md](datum/2026/WIP/VIM-31.md)   ```# vimpage : vllm```
+- [datum/2026/WIP/VIM-50.md](datum/2026/WIP/VIM-50.md)   ```# vimpage_geoy: living creature```
+- [datum/2026/WIP/VIM-51.md](datum/2026/WIP/VIM-51.md)   ```# vimpage_sgtr: singletron upgrade```
 
 ### 2 ON HOLD
 
@@ -135,6 +137,7 @@
 - [datum/2026/DONE/CORTA-9.md](datum/2026/DONE/CORTA-9.md)   ```# LLM : type FP```
 - [datum/2026/DONE/DTUM-7.md](datum/2026/DONE/DTUM-7.md)   ```# pedrive : revision tracking```
 - [datum/2026/DONE/DTUM-8.md](datum/2026/DONE/DTUM-8.md)   ```# pedrive : revision picker```
+- [datum/2026/DONE/DTUM-9.md](datum/2026/DONE/DTUM-9.md)   ```# vimpage_pedr: pedrive on TUI```
 - [datum/2026/DONE/GGPU-3.md](datum/2026/DONE/GGPU-3.md)   ```# EXO : M2p2```
 - [datum/2026/DONE/GGPU-4.md](datum/2026/DONE/GGPU-4.md)   ```# gpustack : distributed inference```
 - [datum/2026/DONE/GGPU-5.md](datum/2026/DONE/GGPU-5.md)   ```# Geminide : Left and Right```
