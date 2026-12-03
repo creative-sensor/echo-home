@@ -1,0 +1,76 @@
+"-------- [GEOY] an agent that lives its own life on this computer, with a memory since its first start --------
+" geoy is a daemon (geoyd.py). Its life is a graph: every NODE is a context it has been in. What it senses — your
+" prompts, the clipboard, screenshots, voice recordings, downloads, wifi, devices and volumes, displays, apps,
+" notifications, the time, sleep/wake, messages in its inbox — ARRIVES at the node it is at. A prompt (or something
+" geoy is curious about) opens a NEW NODE built from it and what arrived, linked (MOVED) from the old one, and geoy
+" moves there; in it, geoy works in CYCLES of a few LLM turns (one action per turn) and saves its goal, plan,
+" progress, facts, files and tools, so the next cycle — an iteration — continues the same thread. Old nodes come
+" back through RECALL (words + the graph around the node, in Memgraph) and geoy can visit and link them.
+" geoy SEES: every image that comes — copied to the clipboard, a screenshot, an image file copied in the Finder or
+" downloaded — goes to its EYE first: the computer's OCR reads the text at full size, the multimodal LLM that powers
+" geoy looks at it (--eye-px, 512 by default) and describes it (WHAT, TEXT, DETAILS, USER); the description is what
+" arrives at geoy's node. A prompt sent right after a copy waits for the eye. Without vision the image arrives with
+" its OCR text, marked "not seen yet", and is seen when a multimodal LLM is back (--eye-port: another LLM for the eye).
+" When geoy wakes (computer start, wake from sleep) it senses its surroundings (wifi, gateway, displays, volumes,
+" time of day…) and LOCATES itself: the node lived in the most similar environment becomes its first context.
+" Memory: ~/echo-home/memory/geoy/<host>/ — life.yaml, journal.jsonl (every graph write, the source of truth:
+"         Memgraph is replayed from it), trail.jsonl, events/YYYY/MM/DD.jsonl, nodes/n<k>/ (node.yaml, trace.jsonl,
+"         work/), tools/<name>/, seen/ (clip/YYYY/MM/<sha16>.png = copied images; index.jsonl = what the eye saw,
+"         by sha256), inbox/, run/ (geoyd.sock, geoyd.log). Graph: Memgraph bolt://127.0.0.1:7687,
+"         geoy's nodes are :Geoy (GeoyNode, GeoyFact, GeoyTool, GeoyFacet, GeoyEvent) — shared with memphia/disp.
+" Code: ~/echo-home/.vim/mimd/geoy (geoy.lua · geoyd.py · geoy_core.py · geoy_sense.py)
+" Shell: python3 ~/echo-home/.vim/mimd/geoy/geoy_core.py status|nodes [w]|node <n>|trail|open|facts [w]|tools|
+"        events [--sensor S] [w]|recall <w> [--at N]|locate|sync|tell <text> [--from NAME]|install|uninstall
+"        (install: geoyd starts at login through launchd; geoy then lives whether Neovim runs or not)
+let g:geoy_python = 'python3'
+let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
+"let g:geoy_args = ['--port', 'gml8']                                 " the LLM gml8 provides (its bus)
+"let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']        " faster turns
+"let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-life']         " no errands of its own
+"let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-sense', 'clipboard']   " a sense left off
+"let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--max-turns', '10', '--max-iterations', '6']
+"let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--eye-px', '768']   " sharper eye, slower (CPU mmproj)
+"let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--eye-port', '8090'] " another (multimodal) LLM sees
+"let g:geoy_memory = '~/echo-home/memory/geoy/MBK-4C2F'
+"let g:geoy_left_width = 0.42     " LIFE over SENSE: their share of the top row (NODE takes the rest)
+"let g:geoy_life_height = 0.55    " LIFE's share of the left column
+"let g:geoy_bottom_height = 0.32  " GEOY / LLM: rows, or a fraction of the screen
+"let g:geoy_toggle_key = '<M-g>'  " go to the geoy tab / back, from normal, insert and terminal mode
+
+function! GeoyLoad()
+  if luaeval('package.loaded.geoy == nil')
+    let g:geoy_no_autostart = 1
+    silent source ~/echo-home/.vim/mimd/geoy/geoy.lua
+    unlet g:geoy_no_autostart
+  endif
+endfunction
+
+map geoy1 : silent source ~/echo-home/.vim/mimd/geoy/geoy.lua<CR>
+map geoyk : call GeoyLoad()<CR>:Geoy<CR>
+map geoyw : call GeoyLoad()<CR>:GeoyWake<CR>
+map geoyq : call GeoyLoad()<CR>:GeoyDetach<CR>
+map geoyz : call GeoyLoad()<CR>:GeoySleep<CR>
+
+"HELP:
+"- geoy1 attaches to geoy (starts geoyd when it is not alive) and opens its tab; geoyk goes there / back; geoyw makes
+"  geoy sense and locate itself again; geoyq closes the tab (geoy lives on); geoyz puts geoy to sleep (stops geoyd).
+"- The tab: LIFE (geoy's life: HERE, the TRAIL of moves, OPEN threads, the graph AROUND here, RECENT nodes) · SENSE
+"  (everything sensed, live; dim = background, bold = notable, purple = curious; 📋/📸 … → 👁 = being seen, then
+"  👁 saw …; header 👁 n = images waiting, 👁 ✗ = the LLM has no vision) · NODE (the node geoy is at — or
+"  the one you look at: GOAL, PLAN ✔ ● ○ ✘, PROGRESS, ARRIVED, LINKS → ← ~ ★ ⚒, WORK, CONVERSATION) · GEOY (moves,
+"  actions, replies; your input on its last line) · LLM (geoy's thinking). Headers: MG up/down = Memgraph; the
+"  NODE chip = its status and plan (WORKING 2/5).
+"- Keys: <Tab>/<S-Tab> panes · i input · q back to your tab · <C-c> cancel. LIFE/NODE: <CR> show that node in
+"  NODE · g geoy goes there · c back to where geoy is · o its work folder · t its trace. SENSE: a ask about the
+"  line · y yank it.
+"- Talk: a prompt opens a new node; the next ones (for 30 minutes) go on in that node. While geoy works, text
+"  steers it; !text stops its answer now; +text is a new prompt after the cycle. When work remains, geoy runs up to
+"  4 more cycles on its own (===x stops). When you are quiet it follows its curiosity (a screenshot, a new device or
+"  wifi, a message) and resumes paused plans (===L off). Approvals: y / n / a always / t trust this tool version
+"  (read-only commands need none; writing outside its home does). ===a auto-approve (autopilot.yaml geoy: allow).
+"  ===n <text> new node · ===c <text> stay here · ===g <n> go · ===v <n> view · ===o open threads · ===t trail ·
+"  ===r <w> recall · ===f facts · ===T tools · ===e [sensor] events · ===s senses · ===m Memgraph sync · ===w wake ·
+"  ===k thinking · ==== forget arrivals · ===z sleep · ===h help.
+"- Messages from the shell or other agents: geoy_core.py tell "text" --from pedr (or a .txt/.json in its inbox/).
+"- Screenshots: macOS privacy hides ~/Desktop from geoyd; give it Full Disk Access, or save screenshots elsewhere
+"  (defaults write com.apple.screencapture location ~/Pictures/Screenshots) — geoy watches that folder then.
