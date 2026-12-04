@@ -309,3 +309,43 @@ lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/S
 lmstudio-community/gemma-4-26B-A4B-it-QAT-GGUF/gemma-4-26B-A4B-it-QAT-Q4_0.gguf: ["GPU/SU26_4DM2" , "--no-mmproj-offload -mm $HOME/.lmstudio/models/lmstudio-community/gemma-4-26B-A4B-it-QAT-GGUF/mmproj-gemma-4-26B-A4B-it-QAT-BF16.gguf -c 16384 -ctk q4_0 -ctv q4_0  -ngl 4 -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-26B-A4B-it-QAT-Q4_0"] #### prefill_ngl4,decode_cpu: 8tps
 lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/SUGE_Q4ST" , "-b 256 -ub 256 -c 8192 -ctk q4_0 -ctv q4_0 -fa on -ngl 42 -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0"] #### 11 tps
 ---- NAMED.end ----
+# --------
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/GXC" , "-b 256 -ub 256 -c 8192 -ctk q4_0 -ctv q4_0 -fa on -ngl 42 -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0","","$GMLDEV_CUDA_P1000"] #### 9 tps
+ggml-org/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-Q8_0.gguf: []
+lmstudio-community/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-Q4_K_M.gguf: ["Agent8082" , "-b 4096 -ub 4096 -c 8192 -ctk q4_0 -ctv q4_0 -fa on -nkvo --port 8082 --embeddings --pooling mean"]
+ggml-org/gemma-4-E4B-it-GGUF/gemma-4-e4b-it-Q4_K_M.gguf: ["GPU/Agent8083" , "-c 131072 -ctk q4_0 -ctv q4_0 -fa on --port 8083 --embeddings --pooling mean"]
+ggml-org/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-f16.gguf: []
+ggml-org/gemma-4-E4B-it-GGUF/gemma-4-e4b-it-f16.gguf: []
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-26B-A4B-it-QAT-GGUF/gemma-4-26B-A4B-it-QAT-Q4_0.gguf: ["GPU/Agent8087" , "-c 16384 -ctk q4_0 -ctv q4_0  -ngl 3 -kvo -lm none --port 8087 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-26B-A4B-it-QAT-Q4_0"]
+lmstudio-community/gemma-4-12B-it-QAT-GGUF/gemma-4-12B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/Agent8089" , "-c 16384 -ctk q4_0 -ctv q4_0 -fa on -ngl 15 -kvo --port 8089 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0"]
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/Agent8090" , "-b 768 -ub 768   -c 8192 -ctk q4_0 -ctv q4_0 -fa on --port 8090 --embeddings --pooling mean"]
+ggml-org/gemma-4-12B-it-GGUF/gemma-4-12B-it-Q8_0.gguf: []
+ggml-org/gemma-4-12B-it-GGUF/gemma-4-12B-it-Q4_K_M.gguf: []
+lmstudio-community/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q8_0.gguf: ["GPU/Agent8900" , "-b 4096 -ub 4096 -c 8192 -ctk q8_0 -ctv q8_0 -fa on -ngl 15 --port 8900 -kvo "]
+lmstudio-community/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q4_K_M.gguf: ["GPU/Agent8901" , "-b 4096 -ub 4096 -c 8192 -ctk q4_0 -ctv q4_0 -fa on --port 8901 -ngl 29 -kvo --embeddings --pooling mean"]
+lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf: ["GPU/Agent8906" , "-c 16384 -ctk q4_0 -ctv q4_0 -fa on -ngl 3 -kvo --port 8906 --slot-save-path $HOME/echo-home/memory/llamark/Qwen3.6-35B-A3B-Q4_K_M"]
+empero-ai/Qwen3.8-9B-Distill-GGUF/Qwen3.8-9B-Q8_0.gguf: []
+ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf: ["GPU/Agent8910" , "-c 16384 -ctk q4_0 -ctv q4_0 -fa on -ngl 0 -kvo -lm none --port 8910 --slot-save-path $HOME/echo-home/memory/llamark/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0"]
+lmstudio-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf: []
+google/gemma-4-E2B-it-qat-q4_0-gguf/gemma-4-E2B_q4_0-it.gguf: []
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: []
+google/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf: []
+google/gemma-4-26B-A4B-it-qat-q4_0-gguf/gemma-4-26B_q4_0-it.gguf: []
+google/gemma-4-31B-it-qat-q4_0-gguf/gemma-4-31B_q4_0-it.gguf: []
+llmfan46/gemma-4-12B-coder-fable5-composer2.5-v1-uncensored-heretic-GGUF/gemma-4-12B-coder-fable5-composer2.5-v1-uncensored-heretic-Q8_0.gguf: []
+lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q8_0.gguf: []
+ggml-org/OpenJev-GGUF/OpenJev-Q8_0.gguf: []
+
+
+lmstudio-community/gemma-4-31B-it-GGUF/gemma-4-31B-it-Q8_0.gguf: []
+ggml-org/gemma-4-31B-it-GGUF/gemma-4-31B-it-BF16.gguf: []
+---- TEST ----
+---- TEST.end ----
+---- NAMED ----
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/SUE4_DISP" , " --no-mmproj-offload -mm $HOME/.lmstudio/models/lmstudio-community/gemma-4-E4B-it-QAT-GGUF/mmproj-gemma-4-E4B-it-QAT-BF16.gguf -c 8192 -ctk q4_0 -ctv q4_0 -fa on  -ngl 42 -kvo -lm none --port 8080  --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0"] #### 10tps
+lmstudio-community/gemma-4-26B-A4B-it-QAT-GGUF/gemma-4-26B-A4B-it-QAT-Q4_0.gguf: ["GPU/SU26_4DM2" , "--no-mmproj-offload -mm $HOME/.lmstudio/models/lmstudio-community/gemma-4-26B-A4B-it-QAT-GGUF/mmproj-gemma-4-26B-A4B-it-QAT-BF16.gguf -c 16384 -ctk q4_0 -ctv q4_0  -ngl 4 -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-26B-A4B-it-QAT-Q4_0"] #### prefill_ngl4,decode_cpu: 8tps
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/SUGE_Q4ST" , "-b 256 -ub 256 -c 8192 -ctk q4_0 -ctv q4_0 -fa on -ngl 42 -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0"] #### 11 tps
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: ["GPU/SCDA_Q4ST" , "-b 256 -ub 256 -c 8192 -ctk q4_0 -ctv q4_0 -fa on -ngl 42 -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0","","$GMLDEV_CUDA_P1000"] #### 9 tps
+---- NAMED.end ----
