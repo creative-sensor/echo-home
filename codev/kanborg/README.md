@@ -53,7 +53,6 @@
 - [datum/2026/TODO/GGPU-1.md](datum/2026/TODO/GGPU-1.md)   ```# video : codecs```
 - [datum/2026/TODO/GGPU-2.md](datum/2026/TODO/GGPU-2.md)   ```# Intel : XeSS```
 - [datum/2026/TODO/GGPU-7.md](datum/2026/TODO/GGPU-7.md)   ```# ISSUE :```
-- [datum/2026/TODO/GGPU-9.md](datum/2026/TODO/GGPU-9.md)   ```# cuda: version fix ```
 - [datum/2026/TODO/KBG-10.md](datum/2026/TODO/KBG-10.md)   ```# vimpage : knbg```
 - [datum/2026/TODO/KBG-11.md](datum/2026/TODO/KBG-11.md)   ```# TUI upgrade```
 - [datum/2026/TODO/KBG-3.md](datum/2026/TODO/KBG-3.md)   ```# ISSUE : apply yson to PROJECT.md```
@@ -143,6 +142,7 @@
 - [datum/2026/DONE/GGPU-5.md](datum/2026/DONE/GGPU-5.md)   ```# Geminide : Left and Right```
 - [datum/2026/DONE/GGPU-6.md](datum/2026/DONE/GGPU-6.md)   ```# ssh config : by dhcp```
 - [datum/2026/DONE/GGPU-8.md](datum/2026/DONE/GGPU-8.md)   ```# llamacpp: cuda deployment```
+- [datum/2026/DONE/GGPU-9.md](datum/2026/DONE/GGPU-9.md)   ```# cuda: version fix ```
 - [datum/2026/DONE/KBG-9.md](datum/2026/DONE/KBG-9.md)   ```# kanborg : media insert```
 - [datum/2026/DONE/KITE-26.md](datum/2026/DONE/KITE-26.md)   ```# cli : gemini```
 - [datum/2026/DONE/KITE-28.md](datum/2026/DONE/KITE-28.md)   ```# github : copilot cli```
