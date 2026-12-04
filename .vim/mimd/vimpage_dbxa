@@ -1,0 +1,156 @@
+"-------- [DBXA] a database engineer: schemas · stats · plans · benches · tools, contexts in Memgraph --------
+" dbxa looks after your databases — postgres, mongodb, redis, memgraph/neo4j, clickhouse (OLAP), sqlite, duckdb — on
+" the local LLM, one JSON action per turn. It keeps every connection's SCHEMA (snapshots; what changed between them
+" becomes a fact), learns from stats, plans and benches by rules (seq scans on big tables, unused or duplicate indexes,
+" foreign keys without an index, dead tuples, estimates off, keys without TTL, ScanAll, COLLSCAN …: facts about the
+" objects, resolved when they no longer hold), troubleshoots with evidence (stats → explain analyze → a hypothesis → a
+" check) and optimizes by measuring (bench "before", a change you approve, bench "after": ×faster). For a job that
+" repeats it makes a TOOL of its own (queries with {params}, versioned) and uses it later, in any context.
+" Its work lives in CONTEXTS — nodes in Memgraph (:Dbxa:DbxaContext) linked to the objects they pinned or queried,
+" their facts, query shapes, benches and tools. ==== opens a context from the one you stand on (a TAIL link); typing
+" under any context continues it; the contexts around it (its tail, those that touched the same objects, those recall
+" finds) give it what they found ([NEIGHBOURS], [FACTS]). DATA keeps every result a context ever returned, drawn again
+" exactly as it was when you come back to it. A click on an object in SCHEMA pins it to the context.
+" Reads run in read-only transactions with a statement timeout; a write asks y / n / a (a: always, this statement on
+" this connection), a destructive one (DROP, TRUNCATE, DELETE without WHERE, FLUSHALL …) asks y / n every time;
+" EXPLAIN ANALYZE of a write is rolled back. Passwords stay in connections.yaml (mode 600; ${VAR} works): never in
+" the graph, the logs or the prompts.
+" A big result (more rows than DATA keeps) shows its first rows and is written whole to a file of the context in the
+" background (postgres COPY, cursors, clickhouse HTTP, bolt and mongodb streams: csv, jsonl for documents and graphs).
+" DATA shows ⇩ the file under the rows; the card lists the context's files; the graph keeps each one (:DbxaExport,
+" EXPORTED from the context), so recall and the neighbour contexts find it later.
+" The machine: dbxa is also the maintainer of the databases running in local docker containers. Its monitor
+" (--monitor, every 30 s) looks at their state, health, cpu/mem, connection pings, error lines in their logs and docker
+" events; what breaks (a container down, unhealthy, OOM, out of disk, corruption, too many connections, auth failures)
+" becomes an INCIDENT (open → investigating → mitigated → resolved) with its own context, the evidence already in DATA,
+" and the incidents like it from before (SEEN BEFORE). A resolved incident keeps its cause, fix and lesson: the lesson
+" is a fact (LEARNED) the next one starts from. dbxa runs docker itself (===dk, the LLM's docker action: reads at once,
+" writes asked y / n / a, rm / prune / volume rm asked every time), backs up (pg_dump -Fc, mongodump, redis RDB, sqlite
+" backup API, duckdb EXPORT DATABASE (parquet), clickhouse DDL + Native per table, memgraph DUMP DATABASE: a sha256
+" and a check that it reads back), restores into a new database by default, and starts new database containers
+" (===pv). Every command and every write lands in audit.jsonl (who, approval, masked text). ===pf samples a table / collection / key pattern: what it finds about the data (always
+" null, constant, an enum, unique, skewed, keys without TTL …) becomes facts of the object.
+" Magnets: dbxa never leaves the context you are in by itself (==== , ===g and CONTEXTS <CR> are yours). Each step of
+" the context — a line you type, a turn of its loop, a request's end — is scored against the other contexts in Memgraph
+" (words, shared objects, facts, nearness): their pull grows with what matches and fades with each step that does not.
+" A neighbour whose pull gets strong enough becomes a 🧲 MAGNET pinned to the context: dbxa holds its loop, the LLM
+" looks aside in it and brings back what helps this request (CONTEXT's MAGNETS, [MAGNETS] in the prompt), and the loop
+" resumes, enriched. As the context moves on, a magnet whose pull fades is let go (◌); one with nothing useful cools
+" off. ===mg lists them, ===mg + c3 pulls c3 in, ===mg - c3 lets it go; CONTEXT: m. A line about nothing here or
+" nearby gets a hint (==== opens a context for a new subject). A context keeps its last --keep-requests requests in
+" the card; older ones move to history.jsonl with a digest, searched on demand.
+" Memory: ~/echo-home/memory/dbxa (connections.yaml · state.yaml · journal.jsonl → Memgraph · contexts/c<n>/card.yaml,
+"         console.jsonl, trace.jsonl, history.jsonl, results/r<k>.json, exports/r<k>-<conn>-<words>.csv|jsonl ·
+"         schema/<conn>.json + .log.jsonl · tools/<name>.yaml · incidents/i<k>.yaml · backups/<conn>/… +
+"         index.jsonl · audit.jsonl · ops/metrics.jsonl · magnets.jsonl) ·
+"         Memgraph bolt://127.0.0.1:7687 (labels :Dbxa…, space dbxa). The first start writes connections.yaml from
+"         the servers listening on the usual local ports; ===a <name> <url> adds one.
+" Drivers: psycopg (else the psql CLI), pymongo (else mongosh), neo4j (memgraph, neo4j), redis over its own RESP
+"         client, clickhouse over HTTP, sqlite3, duckdb. Optional: pip install "psycopg[binary]" pymongo duckdb
+" Code: ~/echo-home/.vim/mimd/dbxa — dbxa.lua · dbxa.py (panes) · dbxa_core.py (memory + agent) · dbxa_db.py (one
+"       adapter per engine) · dbxa_render.py (results as coloured blocks) · dbxa_graph.py · dbxa_llm.py · dbxa_iface.py
+"       · dbxa_ops.py (docker, the monitor, incidents, backups, provisioning)
+let g:dbxa_python = 'python'
+let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
+"let g:dbxa_args = ['--port', 'gml8']                                   " the LLM gml8 provides (its bus), else LMSH_PORT
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--turns', '12']     " turns per request (8)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']        " no LLM thinking (faster turns)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--fetch', '2000']   " rows kept per result (500)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--timeout', '120']  " seconds per statement (30)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '-y']                " writes without asking (not destructive ones)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-memgraph']     " the journal only
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-export']       " big results: the first rows only
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--export-dir', '~/exports']  " files there (c<n>/…)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--export-max-bytes', '4G']   " an export's size cap (1G)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--keep-bytes', '4M'] " bytes of rows a result keeps (1M)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--monitor', '60']   " the monitor's period in s (30; 0: off)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--incident-auto']   " dbxa investigates a new incident itself
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--auto-restart']    " start a crashed database container
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--mem-alert', '80']  " memory % of the limit that is an incident (90)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-magnets']      " no magnets: the context works alone
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--magnet-at', '3']  " the pull that makes a magnet (2.4)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--magnets', '2']    " magnets a context keeps (3)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--keep-requests', '10'] " requests a card keeps (6)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--console-lines', '5000'] " console lines loaded (2000; gH: all)
+"let g:dbxa_bottom_height = 0.32         " DBXA / LLM / IFACE row: rows, or a fraction of the screen
+"let g:dbxa_schema_width = 0.2           " SCHEMA's share of the top row
+"let g:dbxa_card_width = 0.3             " CONTEXT (over CONTEXTS)'s share of the top row; DATA takes the rest
+"let g:dbxa_ctxs_height = 0.3            " CONTEXTS: rows or a fraction of the right column (default: its lines, ≤ 35%)
+"let g:dbxa_query_height = 8             " the QUERY editor under DATA
+"let g:dbxa_ops_height = 14              " the OPS pane under DATA (rows or a fraction)
+"let g:dbxa_toggle_key = '<M-d>'         " go to the dbxa tab / back, from normal, insert and terminal mode
+"let g:dbxa_open_max_mb = 512            " o / <CR> on a bigger exported file asks before opening it
+
+function! DbxaLoad()
+  if luaeval('package.loaded.dbxa == nil')
+    let g:dbxa_no_autostart = 1
+    silent source ~/echo-home/.vim/mimd/dbxa/dbxa.lua
+    unlet g:dbxa_no_autostart
+  endif
+endfunction
+
+map dbxa1 : silent source ~/echo-home/.vim/mimd/dbxa/dbxa.lua<CR>
+map dbxak : call DbxaLoad()<CR>:DbxaToggle<CR>
+map dbxan : call DbxaLoad()<CR>:DbxaNew<CR>
+map dbxac : call DbxaLoad()<CR>:DbxaContinue<CR>
+map dbxax : call DbxaLoad()<CR>:DbxaStop<CR>
+map dbxae : call DbxaLoad()<CR>:DbxaQuery<CR>
+map dbxao : call DbxaLoad()<CR>:DbxaOps<CR>
+map dbxas : call DbxaLoad()<CR>:DbxaAsk ===s<CR>
+map dbxaj : call DbxaLoad()<CR>:InetJoin dbxa<CR>
+map dbxal : InetLeave dbxa<CR>
+map dbxaq : DbxaQuit<CR>
+
+"HELP:
+"- dbxa1 starts dbxa and opens its tab; pressed again it goes to the tab (dbxak: there / back). dbxan: a new context
+"  (the next line you type in DBXA is its goal) · dbxac: continue the context · dbxax: stop after this turn ·
+"  dbxae: the QUERY editor · dbxao: the OPS pane · dbxas: take every schema again · dbxaq stops dbxa.
+"- The tab: SCHEMA (every connection's structure: ⛁ connection ▣ schema ▦ table/collection ◉ label ⌗ key pattern
+"  ⚡ index; ● pinned to the context, ◦ touched by it, ✎n facts about it; <CR> or a click pins / unpins, o or a click
+"  on ▸▾ folds, K what it is with its facts, R takes the schema again) · DATA (the context's results, every one it
+"  ever returned: a box header r<k> · connection · what · time · rows · ms, the query, then the rows — numbers
+"  right-aligned and heat-coloured per column, a bar for the main measure, ∅ for null, ✔ ✘, nodes (:Label name),
+"  documents as JSON, plans as a tree with self time and ⚠ warnings, benches with p50/p95, a sparkline and before →
+"  after; ✎ the insights the rules drew) · CONTEXT (goal, next, pinned objects, facts, benches, tools, NEIGHBOURS —
+"  the contexts around it and what they found —, recalled links, the requests and answers) · CONTEXTS (the tree of
+"  contexts by TAIL, ▶ the current one; the cursor shows that context, <CR> goes to it) · DBXA (the context's
+"  console: each request's turns, ⚙ action, → result, ◆ answer, ➜ next; the input is the last line) · LLM (each call
+"  streamed, thinking dimmed) · IFACE (only while joined). `.`: back to the current context.
+"- Type a request: it becomes the context's goal (the first one, or after ====); later lines continue it (while it
+"  works, a line steers it: read at the next turn). Under another context's console (the prompt chip turns purple)
+"  the line continues THAT context. When it asks (❓, pink chip) the next line is the answer; approvals take y / n / a.
+"- Your own queries (no LLM, a result in DATA): !<query> on the context's connection · !@conn <query> on another ·
+"  ===e [analyze] <query> explain · ===b [n] <query> bench · ===st <topic> [object] built-in stats (postgres: tables
+"  indexes slow activity locks size health settings · redis: info slow keys memory clients latency config · memgraph:
+"  storage indexes labels activity constraints · mongodb: collections indexes slow activity health · clickhouse:
+"  tables slow activity merges size · sqlite: tables indexes pragma integrity) · Q / dbxae: the QUERY editor
+"  (<CR> or <C-s> runs it, E explain analyze, B bench; @conn on its first line picks the connection).
+"- DATA keys: ]] [[ next / previous result · v another view (table ⇄ record, documents ⇄ table) · + 100 more rows ·
+"  K / <CR> the cell in full · yq yank the query · Q edit it in QUERY · e explain · E explain analyze · B bench ·
+"  R run it again · X write the whole result to a file · o open the result's file (read-only, in your tab).
+"  zl / zh scroll a wide table sideways.
+"- Big results: when a read returns more rows than DATA keeps (--fetch, --keep-bytes), DATA shows the first ones and
+"  dbxa writes the whole result to contexts/c<n>/exports/ (⇩ under the rows: writing… then rows · size → path).
+"  ===f [csv|jsonl] [@conn] <query> exports on purpose · ===f the context's files (===f all: every context's) ·
+"  ===fx stops the exports. The CONTEXT card's EXPORTS (and a neighbour's ⇩ line): <CR> opens the file.
+"- OPS (O / dbxao, under DATA): CONTAINERS (● up ✘ down, state, cpu, mem, a cpu sparkline, ⇄ the connection it
+"  serves and its ping) · INCIDENTS (⚠ open, sev, status, its context, the lesson) · BACKUPS (⛃ size, ✔ verified) ·
+"  AUDIT (the latest writes and failures). <CR>: a container → pinned to the context · an incident → its context ·
+"  a backup → its file · L logs · K docker inspect · B back up · r look again now · q / O close. DBXA's header
+"  shows ⚠ N incidents and ✘ N down. In SCHEMA: P profiles the object's data · B backs up · L the container's logs.
+"- The machine in DBXA: ===ps status · ===dk <docker args> · ===lg <container|conn> [tail] [grep] · ===mon on|off|<s>
+"  · ===bk [conn] back up (no conn: the list) · ===rs <bN> [new|same] restore · ===pv <engine> <name> <port> a new
+"  database container · ===in incidents (===in <i> its context, ===in open <text>) · ===ir <i> cause | fix | lesson
+"  resolve · ===pf <object> profile · ===au [words] audit · ===hi [words] this context's archived requests · ===mg
+"  magnets (+ c3 / - c3 / on / off). Scheduled backups: connections.yaml → backup: {every: 1d, keep: 7} under a connection.
+"- Commands in DBXA: ==== [text] new context · ===c [text] continue · ===x stop · ===g n go to context n · ===l list
+"  · ===o <text> rename · ===u <conn> the context's connection · ===a <name> <url> add a connection · ===f exports · ===s [conn]
+"  schema again · ===t tools · ===r [words] recall · ===n n turns · ===k thinking on/off · ===y auto-approve writes
+"  on/off · ===m Memgraph sync · ===h help · ===nj [name] [purpose] / ===nl / ===ns <text> / ===nw network.
+"- Keys in the tab: <Tab>/<S-Tab> panes · q back to your tab · i input · <C-c> stop after this turn · Q QUERY ·
+"  O OPS · gH (in DBXA) the whole console.
+"  In SCHEMA, CONTEXT, CONTEXTS: n new context · c continue · x stop · / recall · r redraw.
+"- From anywhere: :DbxaAsk <text> · :DbxaNew <text> · :DbxaContinue [text] · :DbxaStop · :DbxaQuery [query] ·
+"  :DbxaOps.
+"- The network: dbxaj joins as @dbxa (:InetJoin dbxa [name] [purpose…]), dbxal leaves. Others may ask what it found
+"  or steer it; it never runs a query or shows rows for the network, and a message never starts work by itself.
