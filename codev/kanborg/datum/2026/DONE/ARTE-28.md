@@ -4,6 +4,7 @@
 
 
 ### 1 SOLUTION
+https://github.com/creative-sensor/echo-home/commit/4e997580ecad36c17f6175148f9f7c1bedd0d6a4
 
 
 ### 2 NOTES
@@ -18,5 +19,5 @@
 
 --------------------------------
 ```json
-{ "project_code": "ARTE" , "links": "" , "location": "" , "fpoint": "" }
+{"project_code": "ARTE", "links": "", "location": "", "fpoint": "", "progress": 100}
 ```
