@@ -1,0 +1,200 @@
+"-------- [KUKA] a Kubernetes cluster engineer: resources · diagnostics · dry runs · tools, contexts in Memgraph --------
+" kuka looks after your Kubernetes clusters — the contexts of your kubeconfig files (minikube, kind, k3s, EKS, GKE,
+" AKS …) — on the local LLM, one JSON action per turn, through kubectl and helm. It keeps every cluster's RESOURCES
+" tree (nodes, namespaces, deployments, statefulsets, daemonsets, cronjobs, jobs, pods, services, ingresses,
+" configmaps, secrets (names only), pvcs, hpas, pvs, storage classes, crds; what changed between two reads becomes a
+" fact), learns from diagnostics by rules (pods crashing, OOMKilled, not pulling their image, Pending; workloads
+" unavailable or rolling out; nodes not ready or under pressure; requests over capacity; services without endpoints;
+" pvcs Pending; warning events …: facts about the resources, resolved when they no longer hold), troubleshoots from
+" evidence (problems → describe → logs --previous → events → a hypothesis → a check) and changes a cluster only with
+" your approval, after a server-side dry run and a diff. For a job that repeats it makes a TOOL of its own (commands
+" with {params}, versioned) and uses it later, in any context.
+" Its work lives in CONTEXTS — nodes in Memgraph (:Kuka:KukaContext) linked to the resources they pinned or touched,
+" their facts, command shapes, benches and tools. ==== opens a context from the one you stand on (a TAIL link); typing
+" under any context continues it; the contexts around it (its tail, those that touched the same resources, those
+" recall finds) give it what they found ([NEIGHBOURS], [FACTS]). DATA keeps every result a context ever returned,
+" drawn again exactly as it was when you come back to it. A click on a resource in RESOURCES pins it to the context.
+" Safety: reads (get, describe, logs, top, events, explain, helm list / status / history …) run at once with a request
+" timeout; a change (apply, scale, rollout restart, set image, label, cordon, helm upgrade …) asks y / n / a (a:
+" always, this command shape on this cluster); a dangerous one (delete, drain, replace --force, helm uninstall,
+" anything on kube-system …) asks y / n every time; a cluster with guard: prod asks every change every time,
+" guard: readonly refuses them. Interactive commands (edit, exec -it, port-forward, proxy, attach, logs -f, get -w)
+" and other credentials (--context, --kubeconfig, --token, --as …) are refused. kuka keeps no credentials:
+" clusters.yaml names a kubeconfig context; Secret values, tokens and env values that look like passwords are masked
+" in every result, the graph, the logs and the prompts.
+" A big result (more rows or lines than DATA keeps) shows its first part and is written whole to a file of the context
+" in the background (get → csv, -o json → jsonl, logs / describe / yaml → raw). DATA shows ⇩ the file under the rows;
+" the card lists the context's files; the graph keeps each one (:KukaExport, EXPORTED from the context), so recall and
+" the neighbour contexts find it later.
+" The monitor (--monitor, every 30 s) looks at the clusters with watch: true (===mon + / - <cluster>): the API
+" (/readyz), nodes (ready, pressure, cordoned), pods, workloads, warning events and metrics-server's cpu / memory.
+" What breaks — the API down, a node NotReady or under pressure, a pod in CrashLoopBackOff, OOMKilled, not pulling its
+" image or Pending longer than --pending-alert, restarts spiking (--restart-alert), a pod near its memory limit
+" (--mem-alert), a workload unavailable, a pvc Pending, a job failed — becomes an INCIDENT (open → investigating →
+" mitigated → resolved) with its own context, the evidence (describe, logs --previous, events) already in DATA, and
+" the incidents like it from before (SEEN BEFORE). A resolved incident keeps its cause, fix and lesson: the lesson is a
+" fact (LEARNED) the next one starts from. kuka backs up namespaces (their manifests, cleaned of status / uid /
+" resourceVersion / managedFields; Secrets only with --backup-secrets or the cluster's backup: {secrets: true}; a
+" sha256 and a check that the file reads back), restores into a new namespace <ns>-r<N> by default (same: over the
+" original, asked every time), and starts new workloads (===pv: an image → a Deployment + Service, a repo/chart →
+" helm install). Every command and every change lands in audit.jsonl (who, approval, masked text). ===pf profiles a
+" workload's (namespace's, node's, service's) pods: restarts, requests / limits against usage, images, nodes, ages —
+" what stands out becomes facts of the resource.
+" Magnets: kuka never leaves the context you are in by itself (==== , ===g and CONTEXTS <CR> are yours). Each step of
+" the context — a line you type, a turn of its loop, a request's end — is scored against the other contexts in Memgraph
+" (words, shared resources, facts, nearness): their pull grows with what matches and fades with each step that does
+" not. A neighbour whose pull gets strong enough becomes a 🧲 MAGNET pinned to the context: kuka holds its loop, the
+" LLM looks aside in it and brings back what helps this request (CONTEXT's MAGNETS, [MAGNETS] in the prompt), and the
+" loop resumes, enriched. As the context moves on, a magnet whose pull fades is let go (◌); one with nothing useful
+" cools off. ===mg lists them, ===mg + c3 pulls c3 in, ===mg - c3 lets it go; CONTEXT: m. A line about nothing here or
+" nearby gets a hint (==== opens a context for a new subject). A context keeps its last --keep-requests requests in
+" the card; older ones move to history.jsonl with a digest, searched on demand.
+" Memory: ~/echo-home/memory/kuka (clusters.yaml · state.yaml · journal.jsonl → Memgraph · contexts/c<n>/card.yaml,
+"         console.jsonl, trace.jsonl, history.jsonl, results/r<k>.json, exports/r<k>-<cluster>-<words>.csv|jsonl|
+"         log|yaml|txt · schema/<cluster>.json + .log.jsonl · tools/<name>.yaml · incidents/i<k>.yaml ·
+"         backups/<cluster>/… + index.jsonl · audit.jsonl · ops/metrics.jsonl · magnets.jsonl) ·
+"         Memgraph bolt://127.0.0.1:7687 (labels :Kuka…, space kuka). The first start writes clusters.yaml from the
+"         contexts of $KUBECONFIG / ~/.kube/config (and ~/.kube/config.*): local ones (minikube, kind, docker-desktop,
+"         k3d …) get watch: true and auto: true; a name that says prod gets guard: prod. ===a <name> <context>
+"         [kubeconfig] adds one; edit clusters.yaml for namespace, guard, watch, auto, backup.
+" minikube: every start kuka looks for minikube's profiles that run in a docker (or podman) container
+"         (~/.minikube/profiles, $MINIKUBE_HOME) and keeps each as a cluster (minikube: <profile>). It never trusts the
+"         port in ~/.kube/config (docker gives the API a new one at each container start): docker inspect tells it
+"         where the API is now, and kuka writes its own kubeconfig for it (kube/<profile>.kubeconfig, mode 600,
+"         minikube's certificate files by path; ~/.kube/config and the current context stay as they are). When you
+"         use the cluster and it is stopped, kuka starts it: docker start, then the kubelet inside (docker exec …
+"         systemctl start kubelet: a container start alone leaves the cluster down; minikube start does the same),
+"         and waits for the API. The monitor only looks: a stopped minikube is ⏸ stopped in OPS, not an incident.
+"         start: false under a cluster: never started by kuka · minikube: off: left alone · --no-minikube: no search.
+" Needs: kubectl on the PATH (helm for charts; metrics-server in the cluster for cpu / memory; docker or podman
+"        for minikube).
+" Code: ~/echo-home/.vim/mimd/kuka — kuka.lua · kuka.py (panes) · kuka_core.py (memory + agent) · kuka_k8s.py (the
+"       clusters: kubectl / helm, the resource tree, diagnostics, masking) · kuka_render.py (results as coloured
+"       blocks) · kuka_graph.py · kuka_llm.py · kuka_iface.py · kuka_ops.py (the monitor, incidents, backups,
+"       restores, provisioning)
+let g:kuka_python = 'python'
+let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
+"let g:kuka_args = ['--port', 'gml8']                                   " the LLM gml8 provides (its bus), else LMSH_PORT
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--turns', '12']     " turns per request (8)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']        " no LLM thinking (faster turns)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--fetch', '2000']   " rows (objects, lines) kept per result (500)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--timeout', '120']  " seconds a kubectl / helm command may take (30)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '-y']                " changes without asking (not dangerous ones, not guard: prod)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-memgraph']     " the journal only
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-export']       " big results: the first rows only
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--export-dir', '~/exports']  " files there (c<n>/…)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--export-max-bytes', '4G']   " an export's size cap (1G)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--keep-bytes', '4M'] " bytes of rows a result keeps (1M)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--monitor', '60']   " the monitor's period in s (30; 0: off)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--incident-auto']   " kuka investigates a new incident itself
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--pending-alert', '600']  " seconds Pending before an incident (300)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--restart-alert', '5']    " restarts between two looks that are an incident (3)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--mem-alert', '80']  " memory % of a pod's limit that is an incident (90)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--backup-secrets']  " backups keep Secrets too (the file stays mode 600)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-magnets']      " no magnets: the context works alone
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--magnet-at', '3']  " the pull that makes a magnet (2.4)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--magnets', '2']    " magnets a context keeps (3)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--keep-requests', '10'] " requests a card keeps (6)
+"let g:kuka_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--console-lines', '5000'] " console lines loaded (2000; gH: all)
+"let g:kuka_bottom_height = 0.32         " KUKA / LLM / IFACE row: rows, or a fraction of the screen
+"let g:kuka_schema_width = 0.2           " RESOURCES' share of the top row
+"let g:kuka_card_width = 0.3             " CONTEXT (over CONTEXTS)'s share of the top row; DATA takes the rest
+"let g:kuka_ctxs_height = 0.3            " CONTEXTS: rows or a fraction of the right column (default: its lines, ≤ 35%)
+"let g:kuka_query_height = 8             " the COMMAND editor under DATA
+"let g:kuka_ops_height = 14              " the OPS pane under DATA (rows or a fraction)
+"let g:kuka_toggle_key = '<M-d>'         " go to the kuka tab / back, from normal, insert and terminal mode
+"let g:kuka_open_max_mb = 512            " o / <CR> on a bigger exported file asks before opening it
+
+function! KukaLoad()
+  if luaeval('package.loaded.kuka == nil')
+    let g:kuka_no_autostart = 1
+    silent source ~/echo-home/.vim/mimd/kuka/kuka.lua
+    unlet g:kuka_no_autostart
+  endif
+endfunction
+
+map kuka1 : silent source ~/echo-home/.vim/mimd/kuka/kuka.lua<CR>
+map kukak : call KukaLoad()<CR>:KukaToggle<CR>
+map kukan : call KukaLoad()<CR>:KukaNew<CR>
+map kukac : call KukaLoad()<CR>:KukaContinue<CR>
+map kukax : call KukaLoad()<CR>:KukaStop<CR>
+map kukae : call KukaLoad()<CR>:KukaQuery<CR>
+map kukao : call KukaLoad()<CR>:KukaOps<CR>
+map kukas : call KukaLoad()<CR>:KukaAsk ===s<CR>
+map kukaj : call KukaLoad()<CR>:InetJoin kuka<CR>
+map kukal : InetLeave kuka<CR>
+map kukaq : KukaQuit<CR>
+
+"HELP:
+"- kuka1 starts kuka and opens its tab; pressed again it goes to the tab (kukak: there / back). kukan: a new context
+"  (the next line you type in KUKA is its goal) · kukac: continue the context · kukax: stop after this turn ·
+"  kukae: the COMMAND editor · kukao: the OPS pane · kukas: read every cluster again · kukaq stops kuka.
+"- The tab: RESOURCES (every cluster's tree: ⎈ cluster ▤ group ▣ node ◫ namespace ◇ deployment ◆ statefulset
+"  ◈ daemonset ◷ cronjob ◔ job ▪ pod ⇄ service ⇥ ingress ≡ configmap ⊛ secret ⛁ pvc ⇕ hpa ⛃ pv ⛀ storage class
+"  ⌘ crd; the icon's colour: green running / ready, red not well, yellow on its way; ● pinned to the context, ◦ touched
+"  by it, ✎n facts about it; a namespace with pods not well opens by itself; PROD / READONLY next to a guarded
+"  cluster) · DATA (the context's results, every one it ever returned: a box header r<k> · cluster · what · time ·
+"  rows · ms, the command, then the rows — status coloured (Running ✔, CrashLoopBackOff ✘, Pending …), ready 0/1
+"  red, numbers right-aligned and heat-coloured per column; YAML with its keys, describe with its sections and
+"  Warning events, diffs + / -, logs by level with the [pod/container] prefix; benches with p50/p95, a sparkline and
+"  before → after; ✎ the insights the rules drew) · CONTEXT (goal, next, pinned resources, facts, benches, tools,
+"  NEIGHBOURS — the contexts around it and what they found —, recalled links, the requests and answers) · CONTEXTS
+"  (the tree of contexts by TAIL, ▶ the current one; the cursor shows that context, <CR> goes to it) · KUKA (the
+"  context's console: each request's turns, ⚙ action, → result, ◆ answer, ➜ next; the input is the last line) · LLM
+"  (each call streamed, thinking dimmed) · IFACE (only while joined). `.`: back to the current context.
+"- RESOURCES keys: <CR> or a click pins / unpins (on a cluster or a group: folds) · o or a click on ▸▾ folds · K what
+"  it is with its facts · d kubectl describe → DATA · y its YAML → DATA (Secret values masked) · L logs (a pod; a
+"  workload's pods, prefixed) · P profile its pods · B back up its namespace (on a cluster: its backup: namespaces) ·
+"  R read the cluster again.
+"- Type a request: it becomes the context's goal (the first one, or after ====); later lines continue it (while it
+"  works, a line steers it: read at the next turn). Under another context's console (the prompt chip turns purple)
+"  the line continues THAT context. When it asks (❓, pink chip) the next line is the answer; approvals take y / n / a.
+"- The context's cluster follows the work: a request that names a cluster, or resources only one cluster has, moves
+"  the context there (⎈ c<n> works on …: why); so do pins that are all on another cluster. ===u <cluster> pins your
+"  choice. The LLM gets [FOCUS]: that cluster, its namespace and guard. SQL, Cypher or redis commands are not kuka's
+"  (refused with a hint).
+"- Your own commands (no LLM, a result in DATA): !<kubectl args> on the context's cluster (!get pods -n shop ·
+"  !describe deploy/web -n shop · !logs deploy/web --tail 100 -n shop · !top pods -A · !helm list -A · "kubectl"
+"  first is fine) · !@cluster <cmd> on another · ===e <cmd> a server-side dry run and the diff it would make ·
+"  ===b [n] <cmd> bench · ===st <topic> [object] built-in diagnostics (health nodes problems pods workloads events top
+"  capacity services storage rollouts images jobs quota crds) · Q / kukae: the COMMAND editor (a kubectl / helm
+"  command or a YAML manifest — applied with apply -f -; <CR> or <C-s> runs it, E a dry run and a diff, B bench;
+"  @cluster on its first line picks the cluster).
+"- DATA keys: ]] [[ next / previous result · v another view (table ⇄ record, documents ⇄ table) · + more rows / lines
+"  · K / <CR> the cell in full · yq yank the command · Q edit it in COMMAND · e / E a dry run and a diff · B bench ·
+"  R run it again · X write the whole output to a file · gX pick its format first (csv / jsonl / raw) · o open the
+"  result's file (read-only, in your tab). zl / zh scroll a wide table sideways.
+"- Big results: when a read returns more rows or lines than DATA keeps (--fetch, --keep-bytes), DATA shows the first
+"  ones and kuka writes the whole output to contexts/c<n>/exports/ (⇩ under the rows: writing… then rows · size →
+"  path). ===f [csv|jsonl|raw] [@cluster] <cmd> exports on purpose (get → csv, -o json → jsonl, logs / describe →
+"  raw) · ===f the context's files (===f all: every context's) · ===fx stops the exports. The CONTEXT card's EXPORTS
+"  (and a neighbour's ⇩ line): <CR> opens the file.
+"- OPS (O / kukao, under DATA): CLUSTERS (● well ◐ something not well ✘ the API down ○ not watched; k8s version, nodes
+"  ready / all, pods running / all, ⚠ pods not well, ⚠ workloads unavailable, cpu % and mem % with sparklines, the
+"  API's round trip; nodes not ready or under pressure under it) · NOT WELL (▪ the pods: their problem, ↻ restarts,
+"  owner, node, age; the workloads unavailable; the latest warning events) · INCIDENTS (⚠ open, sev, status, its
+"  context, the lesson) · BACKUPS (⛃ cluster, namespaces, size, objects, ✔ verified) · AUDIT (the latest changes and
+"  failures). <CR>: a cluster → its tree in RESOURCES · a pod / workload / node → pinned to the context · an incident
+"  → its context · a backup → its file · L logs · K describe · B back up (the pod's namespace; a cluster: its backup:
+"  namespaces) · r look again now · q / O close. KUKA's header shows ⚠ N incidents, ✘ N clusters down, ▪ N not well.
+"- The clusters in KUKA: ===ps status of every cluster · ===lg [@cluster] <pod|kind/name|ns/kind/name> [tail] [grep
+"  words] logs (a workload: all its pods, prefixed; grep keeps the matching lines) · ===mon on|off|<s> · ===mon +
+"  <cluster> / - <cluster> watch it or not · ===bk [cluster] [namespace …] back up (alone: the list) · ===rs <bN>
+"  [new|same] restore · ===pv [@cluster] <image|repo/chart> <name> [port] [namespace] a new workload (image: / chart:
+"  say which) · ===in incidents (===in <i> its context, ===in open <text>) · ===ir <i> cause | fix | lesson resolve ·
+"  ===pf [@cluster] <resource> profile · ===au [words] audit · ===hi [words] this context's archived requests · ===mg
+"  magnets (+ c3 / - c3 / on / off). Scheduled backups: clusters.yaml → backup: {every: 1d, keep: 7, namespaces:
+"  [shop]} under a cluster.
+"- Commands in KUKA: ==== [text] new context · ===c [text] continue · ===x stop · ===g n go to context n · ===l list
+"  · ===o <text> rename · ===u <cluster> the context's cluster · ===a <name> <context> [kubeconfig] add a cluster ·
+"  ===f exports · ===s [cluster] read again · ===t tools · ===r [words] recall · ===n n turns · ===k thinking on/off ·
+"  ===y auto-approve changes on/off · ===m Memgraph sync · ===h help · ===nj [name] [purpose] / ===nl / ===ns <text> /
+"  ===nw network. (===ct / ===dk are gone: kuka runs no containers.)
+"- Keys in the tab: <Tab>/<S-Tab> panes · q back to your tab · i input · <C-c> stop after this turn · Q COMMAND ·
+"  O OPS · gH (in KUKA) the whole console.
+"  In RESOURCES, CONTEXT, CONTEXTS: n new context · c continue · x stop · / recall · r redraw.
+"- From anywhere: :KukaAsk <text> · :KukaNew <text> · :KukaContinue [text] · :KukaStop · :KukaQuery [command] ·
+"  :KukaOps.
+"- The network: kukaj joins as @kuka (:InetJoin kuka [name] [purpose…]), kukal leaves. Others may ask what it found
+"  or steer it; it never runs a kubectl / helm command, shows rows or secrets for the network, and a message never
+"  starts work by itself.
