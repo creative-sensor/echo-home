@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#set -x
+# ---- |EXT ----
+PROFILE=$1
+PYTHON_VERSION=$2
+# ---- |DEFAULT ----
+LOCAL_BIN=${LOCAL_BIN:-$HOME/.local/bin}
+PYTHON_DIR=$(dirname "$(dirname "$(readlink -f "$0")")")   # ~/echo-home/codev/python
+
+# ---- |OVERRIDE ----
+
+# ---- |MAIN ----
+# creates the pythonxnv profile <profile_name>: $PYTHON_DIR/<profile_name> with .properd/VARSET
+# (PYTHONXNV=<python_version>), requirement.txt and artefacts/; .venv comes later from artefact-geti (pythonxnv)
+if ! [[ "$PROFILE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Usage: init <profile_name> [python_version]   # creates $PYTHON_DIR/<profile_name>"
+    exit 1
+fi
+DIR="$PYTHON_DIR/$PROFILE"
+if test -e "$DIR/.properd/VARSET"; then
+    echo "Error: $DIR/.properd/VARSET exists already:" >&2
+    cat "$DIR/.properd/VARSET" >&2
+    exit 1
+fi
+if [ -z "$PYTHON_VERSION" ]; then
+    # no version given: the interpreter pythonxnv lists, when it lists exactly one
+    export LOCAL_BIN
+    PYS=$("$PYTHON_DIR/.function/pythonxnv" | sed 1d)
+    if [ "$(printf '%s\n' "$PYS" | grep -c .)" != 1 ]; then
+        echo "Error: give the python_version: init $PROFILE <python_version>; pythonxnv lists:" >&2
+        printf '%s\n' "$PYS" >&2
+        exit 1
+    fi
+    PYTHON_VERSION=$("$PYS" -c 'import sys; print("%d.%d" % sys.version_info[:2])') || exit 1
+fi
+mkdir -p "$DIR/.properd" "$DIR/artefacts"
+printf 'PYTHONXNV=%s\n' "$PYTHON_VERSION" > "$DIR/.properd/VARSET"
+test -e "$DIR/requirement.txt" || : > "$DIR/requirement.txt"
+echo "Created pythonxnv profile $DIR (PYTHONXNV=$PYTHON_VERSION)"
+echo "Next: put the packages in $DIR/requirement.txt, then"
+echo "  $PYTHON_DIR/.function/artefact-geti $PROFILE && $PYTHON_DIR/.function/artefact-readi $PROFILE   # -> \$LOCAL_BIN/pythonxnv_$PROFILE"

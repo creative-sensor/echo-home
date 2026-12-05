@@ -2,6 +2,51 @@
 NAME=${1:-all}
 ARTIFACT_DIR=./artefacts
 ARTIFACT_YSON=.properd/artefacts.yaml
+PYTHON_DIR=$(dirname "$(dirname "$(readlink -f "$0")")")   # ~/echo-home/codev/python
+
+# pythonxnv profile = a folder of $PYTHON_DIR whose .properd/VARSET has PYTHONXNV=<python_version>:
+# installs, offline, the wheels of <profile>/artefacts into <profile>/.venv, then exposes its python
+# as .function/pythonxnv_<profile> (written once, the same for every profile) + $LOCAL_BIN/pythonxnv_<profile> -> it
+function ready_profile (){
+    local name=$1
+    cd "$PYTHON_DIR/$name" || return 1
+    source .properd/VARSET
+    test -n "$VARSET_EXT" && source $VARSET_EXT
+    export PYTHONXNV ARTIFACT_DIR LOCAL_BIN=${LOCAL_BIN:-$HOME/.local/bin}
+    # the heredoc is the input of the bash pythonxnv ends with, so it runs in the venv
+    "$PYTHON_DIR/.function/pythonxnv" "$PYTHONXNV" <<'EOF' || return 1
+set -e
+PY_FULL=$(python -c 'import platform; print(platform.python_version())')
+case "$PY_FULL" in
+    "$PYTHONXNV"|"$PYTHONXNV".*) ;;
+    *) echo "Error: $VIRTUAL_ENV is python $PY_FULL, but PYTHONXNV=$PYTHONXNV" >&2; exit 1 ;;
+esac
+uv pip install --no-index --find-links "$ARTIFACT_DIR" -r requirement.txt
+echo "Installed requirement.txt into $VIRTUAL_ENV (python $PY_FULL)"
+EOF
+    local wrapper="$PYTHON_DIR/.function/pythonxnv_$name"
+    if ! test -e "$wrapper" ; then
+        cat > "$wrapper" <<'EOF'
+#!/bin/sh
+# python of the pythonxnv profile named after this file: ~/echo-home/codev/python/<profile>/.venv
+# (from artefact-readi <profile>; a wrapper, not a symlink: python started through a symlink loses the venv)
+self=$(readlink -f "$0")
+profile=${self##*/pythonxnv_}
+case $self in
+    */.function/pythonxnv_*) base=${self%/.function/*} ;;
+    *) base=$HOME/echo-home/codev/python ;;
+esac
+for py in "$base/$profile/.venv/bin/python" "$base/$profile/.venv/Scripts/python.exe"; do
+    test -x "$py" && exec "$py" "$@"
+done
+echo "pythonxnv_$profile: no python in $base/$profile/.venv (run artefact-readi $profile)" >&2
+exit 127
+EOF
+        chmod +x "$wrapper"
+    fi
+    ln -sf "$wrapper" "$LOCAL_BIN/pythonxnv_$name"
+    echo "Exposed $LOCAL_BIN/pythonxnv_$name -> $wrapper"
+}
 
 function ready (){
 	local name=$1
@@ -31,6 +76,10 @@ function ready (){
 
 }
 
+if grep -qs '^PYTHONXNV=' "$PYTHON_DIR/$NAME/.properd/VARSET" ; then
+	ready_profile $NAME
+	exit
+fi
 mkdir -p $ARTIFACT_DIR
 if [[ "$NAME" =~ "all" ]] ; then
 	LIST=$(cat $ARTIFACT_YSON | yq 'keys' | awk -F ' ' '{print $2}')
