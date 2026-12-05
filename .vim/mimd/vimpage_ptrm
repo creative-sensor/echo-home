@@ -31,7 +31,7 @@
 "         terminals); README.md in memory/ptrm.
 " Code: ~/echo-home/.vim/mimd/ptrm   Shell: python ~/echo-home/.vim/mimd/ptrm/ptrm_core.py status|check|open|close|
 "       tunnels|reach|discover|inventory|diagnose|profiles|cases|runbook|hosts|history|recall|note|listen
-let g:ptrm_python = 'python'
+let g:ptrm_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:ptrm_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:ptrm_args = ['--port', 8081]                        " ptrm's own LLM behind one of its rows: opened at start
 "let g:ptrm_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--interval', '10']  " look at the ports every 10 s (5)

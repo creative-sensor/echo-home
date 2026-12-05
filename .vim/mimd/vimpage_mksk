@@ -1,4 +1,4 @@
-let g:mksk_python = 'python'
+let g:mksk_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:mksk_args = ['--port', 'gml8']   " the LLM service gml8 provides (its bus), else g:LMSH_PORT / 8080
 "let g:mksk_args = ['--port', get(g:, 'LMSH_PORT', 8080)]   " a fixed port
 "let g:mksk_toggle_key = '<M-m>'

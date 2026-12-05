@@ -1,4 +1,4 @@
-let g:memphia_python = 'python'
+let g:memphia_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:memphia_no_autostart = v:true
 
 

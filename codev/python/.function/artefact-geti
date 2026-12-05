@@ -2,6 +2,33 @@
 NAME=${1:-all}
 ARTIFACT_DIR=./artefacts
 ARTIFACT_YSON=.properd/artefacts.yaml
+PYTHON_DIR=$(dirname "$(dirname "$(readlink -f "$0")")")   # ~/echo-home/codev/python
+
+# pythonxnv profile = a folder of $PYTHON_DIR whose .properd/VARSET has PYTHONXNV=<python_version>,
+# with requirement.txt; its wheels go to <profile>/artefacts, downloaded by the python of <profile>/.venv
+function get_profile (){
+    local name=$1
+    cd "$PYTHON_DIR/$name" || return 1
+    source .properd/VARSET
+    test -n "$VARSET_EXT" && source $VARSET_EXT
+    export PYTHONXNV ARTIFACT_DIR LOCAL_BIN=${LOCAL_BIN:-$HOME/.local/bin}
+    # pythonxnv activates (or creates) ./.venv with $PYTHONXNV and ends by starting `bash`;
+    # the heredoc below is that bash's input, so it runs in the venv.
+    "$PYTHON_DIR/.function/pythonxnv" "$PYTHONXNV" <<'EOF'
+set -e
+PY_FULL=$(python -c 'import platform; print(platform.python_version())')
+# pythonxnv reuses an existing venv without checking its version
+case "$PY_FULL" in
+    "$PYTHONXNV"|"$PYTHONXNV".*) ;;
+    *) echo "Error: $VIRTUAL_ENV is python $PY_FULL, but PYTHONXNV=$PYTHONXNV" >&2; exit 1 ;;
+esac
+# uv venvs come without pip, and uv has no `pip download`
+python -m pip --version >/dev/null 2>&1 || uv pip install pip
+mkdir -p "$ARTIFACT_DIR"
+python -m pip download -r requirement.txt -d "$ARTIFACT_DIR"
+echo "Wheels for python $PY_FULL in $PWD/$ARTIFACT_DIR"
+EOF
+}
 
 function install (){
     local name=$1
@@ -31,6 +58,10 @@ function install (){
     pip download  --dest "$ARTIFACT_DIR/$name" $name==$ARTIFACT_VERSION
 }
 
+if grep -qs '^PYTHONXNV=' "$PYTHON_DIR/$NAME/.properd/VARSET" ; then
+    get_profile $NAME
+    exit
+fi
 mkdir -p $ARTIFACT_DIR
 if [[ "$NAME" =~ "all" ]] ; then
     LIST=$(cat $ARTIFACT_YSON | yq 'keys' | awk -F ' ' '{print $2}')

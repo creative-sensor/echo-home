@@ -8,7 +8,7 @@
 "         marks.json, and catalog.jsonl (the pad's strip) at the root; README.md there. Images are read where they are
 "         (never copied; hashed on every load): only a paste or a crop, with no file of its own, is kept as image.png.
 " Code: ~/echo-home/.vim/mimd/disp   Pad alone: disp/pad/target/release/disppad [image ...]
-let g:disp_python = 'python'
+let g:disp_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:disp_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:disp_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-map-auto']    " map only on ===m / when asked
 "let g:disp_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--map-passes', '0'] " no zoomed detail looks (faster maps)

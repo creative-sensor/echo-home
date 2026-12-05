@@ -2,7 +2,7 @@
 " knbg operates the kanborg tool (~/echo-home/codev/kanborg) on behalf of the user: project manager of the board,
 " Vim hands in this editor, coordinator on the Intelligence Network. Code: ~/echo-home/.vim/mimd/knbg
 " Boundary: the tool never loads knbg; knbg uses only the tool's CLI (and the TUI's Lua API when the TUI runs here).
-let g:knbg_python = 'python'
+let g:knbg_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:knbg_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:knbg_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--net-readonly']   " the network may read the board, not change it
 " board = the directory you are in when knbg is loaded (knbg1), i.e. the folder holding ./datum. Override:
