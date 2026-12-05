@@ -31,7 +31,7 @@
 "let $PEDR_XBASE = expand('~/tmp/gedrive-xbase')      " a second place to look for DATUM_XXXX folders (test bed)
 "let $PEDRIVE_BASEDIR = '/media/' . $USER             " drives mounted elsewhere than mkfs.pedrive's default
 "let $PEDRIVE_VOLUME = expand('~/tmp/gedrive-test')   " the volume a sync stores (default <pedrive>/.cache/volume)
-let g:pedr_python = 'python'
+let g:pedr_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:pedr_args = ['--port', 'gml8']                          " the LLM gml8 provides (its bus), else LMSH_PORT
 "let g:pedr_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--copies', '3']     " copies wanted by default (2)

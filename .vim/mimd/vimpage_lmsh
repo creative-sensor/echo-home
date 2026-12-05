@@ -1,6 +1,7 @@
 "-------- [LMSH] --------
 let LMSH_PORT=8080
 let GML8W_ID=1
+let g:lmsh_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 function! VimPage_lmsh()
     let l:host_file = expand('~/echo-home/.vim/pages/' . g:hostname . '.lmsh.md')
     let l:default_file = expand('~/echo-home/.vim/pages/lmsh.md')
@@ -47,7 +48,9 @@ function! Lmsh_activate(agent_line)
 
     " Check if the final chosen port is running to decide whether to execute startup commands
     let l:port_check = system('curl -s http:/localhost:' . l:port . '/models | grep -o models')
-    let l:cmd = 'cd ' . l:script_dir . ' && ./' . l:script_name . ' --port ' . l:port
+    " .py scripts run with g:lmsh_python (pythonxnv_promptia where this host has it), others by their shebang
+    let l:run = l:script_name =~ '\.py$' ? get(g:, 'lmsh_python', 'python') . ' ' . l:script_name : './' . l:script_name
+    let l:cmd = 'cd ' . l:script_dir . ' && ' . l:run . ' --port ' . l:port
 
     if l:port_check =~ 'models'
         echo "Skipping gml8w -- " . l:port . " is already in use."

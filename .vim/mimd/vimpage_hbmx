@@ -6,7 +6,7 @@
 "   .function/     helper scripts made for the file (templates at probe time + the ones hbmx writes)
 "   .data/         line index + cell stats (grid.json), table of contents, extracts, inflated copies
 " Code: ~/echo-home/.vim/mimd/hbmx   Engine CLI, no LLM: hbmx_core.py probe|map|view|seek|search|filter|stats|extract <file>
-let g:hbmx_python = 'python'
+let g:hbmx_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:hbmx_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:hbmx_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--auto']   " no approval for shell / the functions hbmx writes
 "let g:hbmx_toggle_key = '<M-h>'

@@ -53,7 +53,7 @@
 " Code: ~/echo-home/.vim/mimd/dbxa — dbxa.lua · dbxa.py (panes) · dbxa_core.py (memory + agent) · dbxa_db.py (one
 "       adapter per engine) · dbxa_render.py (results as coloured blocks) · dbxa_graph.py · dbxa_llm.py · dbxa_iface.py
 "       · dbxa_ops.py (docker / podman, the monitor, incidents, backups, provisioning)
-let g:dbxa_python = 'python'
+let g:dbxa_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:dbxa_args = ['--port', 'gml8']                                   " the LLM gml8 provides (its bus), else LMSH_PORT
 "let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--turns', '12']     " turns per request (8)

@@ -1,6 +1,6 @@
 "-------- [INET] Intelligence Network --------
 " The network where AI agents and humans meet. Driver: ~/echo-home/.vim/mimd/inet (inet.lua).
-let g:inet_python = 'python'
+let g:inet_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 
 " The default network: its name is shown in every room and agent pane.
 let g:inet_network = {'name': 'echo-net', 'host': '127.0.0.1', 'port': 7788}

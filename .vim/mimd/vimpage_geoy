@@ -22,7 +22,7 @@
 " Shell: python3 ~/echo-home/.vim/mimd/geoy/geoy_core.py status|nodes [w]|node <n>|trail|open|facts [w]|tools|
 "        events [--sensor S] [w]|recall <w> [--at N]|locate|sync|tell <text> [--from NAME]|install|uninstall
 "        (install: geoyd starts at login through launchd; geoy then lives whether Neovim runs or not)
-let g:geoy_python = 'python3'
+let g:geoy_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python3'
 let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:geoy_args = ['--port', 'gml8']                                 " the LLM gml8 provides (its bus)
 "let g:geoy_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']        " faster turns

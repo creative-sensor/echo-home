@@ -6,7 +6,7 @@ PYTHON_DIR=$(dirname "$(dirname "$(readlink -f "$0")")")   # ~/echo-home/codev/p
 
 # pythonxnv profile = a folder of $PYTHON_DIR whose .properd/VARSET has PYTHONXNV=<python_version>:
 # installs, offline, the wheels of <profile>/artefacts into <profile>/.venv, then exposes its python
-# as .function/pythonxnv_<profile> (written once, the same for every profile) + $LOCAL_BIN/pythonxnv_<profile> -> it
+# as $LOCAL_BIN/pythonxnv_<profile> (a wrapper for this host, rewritten on every run)
 function ready_profile (){
     local name=$1
     cd "$PYTHON_DIR/$name" || return 1
@@ -24,28 +24,15 @@ esac
 uv pip install --no-index --find-links "$ARTIFACT_DIR" -r requirement.txt
 echo "Installed requirement.txt into $VIRTUAL_ENV (python $PY_FULL)"
 EOF
-    local wrapper="$PYTHON_DIR/.function/pythonxnv_$name"
-    if ! test -e "$wrapper" ; then
-        cat > "$wrapper" <<'EOF'
-#!/bin/sh
-# python of the pythonxnv profile named after this file: ~/echo-home/codev/python/<profile>/.venv
-# (from artefact-readi <profile>; a wrapper, not a symlink: python started through a symlink loses the venv)
-self=$(readlink -f "$0")
-profile=${self##*/pythonxnv_}
-case $self in
-    */.function/pythonxnv_*) base=${self%/.function/*} ;;
-    *) base=$HOME/echo-home/codev/python ;;
-esac
-for py in "$base/$profile/.venv/bin/python" "$base/$profile/.venv/Scripts/python.exe"; do
-    test -x "$py" && exec "$py" "$@"
-done
-echo "pythonxnv_$profile: no python in $base/$profile/.venv (run artefact-readi $profile)" >&2
-exit 127
-EOF
-        chmod +x "$wrapper"
-    fi
-    ln -sf "$wrapper" "$LOCAL_BIN/pythonxnv_$name"
-    echo "Exposed $LOCAL_BIN/pythonxnv_$name -> $wrapper"
+    # a wrapper, not a symlink: python started through a symlink loses the venv
+    local venv="$PYTHON_DIR/$name/.venv" py
+    for py in "$venv/bin/python" "$venv/Scripts/python.exe" "" ; do test -x "$py" && break ; done
+    test -n "$py" || { echo "Error: no python in $venv" >&2 ; return 1 ; }
+    local expose="$LOCAL_BIN/pythonxnv_$name"
+    # written aside then moved: mv replaces an old symlink there instead of writing through it
+    printf '#!/bin/sh\n# python of the pythonxnv profile %s (%s), written by artefact-readi %s\n# (a wrapper, not a symlink: python started through a symlink loses the venv)\nexec "%s" "$@"\n' \
+        "$name" "$venv" "$name" "$py" > "$expose.tmp" && chmod +x "$expose.tmp" && mv -f "$expose.tmp" "$expose" || return 1
+    echo "Exposed $expose -> $py"
 }
 
 function ready (){

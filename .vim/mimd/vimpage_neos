@@ -1,4 +1,4 @@
-let g:neos_python = 'python'
+let g:neos_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:neos_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 let g:neos_layout = 'center'
 "let g:neos_toggle_key = '<M-n>'

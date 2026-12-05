@@ -3,7 +3,7 @@
 " into echo-net by its iFace: no LLM of its own, only the frontier's eyes and mouth on the network. It logs what is
 " said there, types a notice into the terminal when something new arrives, and posts what the frontier sends.
 " Driver: ~/echo-home/.vim/mimd/fllm (fllm.lua + fllm.py; fllm_net.py is the command the frontier runs).
-let g:fllm_python = 'python'
+let g:fllm_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:fllm_no_autostart = v:true                          " fllm1 only loads; the maps below open a profile
 let g:fllm_default = 'claude'
 

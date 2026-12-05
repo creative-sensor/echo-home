@@ -7,7 +7,7 @@
 " Shell: python ~/echo-home/.vim/mimd/gmlama/gml8_core.py status|entries|entry <ref>|merge [--dry]|launch <ref>|
 "        stop <ref|port>|logs <ref>|diagnose <ref>|services|discover [--vision] [--port-only]|gguf <file>|hw|history
 let g:GML_PROFILE = "~/echo-home/workstation/lmstudio/gmlama/.properd/gml.".g:hostname.".yson"
-let g:gml8_python = 'python'
+let g:gml8_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
 let g:gml8_args = []
 "let g:gml8_args = ['--llm', '8080']          " the service that powers gml8: a port, #line or @name (default: the first up)
 "let g:gml8_args = ['--no-think']             " gml8's LLM answers without thinking (faster turns; ===T toggles)
