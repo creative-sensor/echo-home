@@ -9,7 +9,6 @@
 - [datum/2026/WIP/ARTE-20.md](datum/2026/WIP/ARTE-20.md)   ```# uv : package```
 - [datum/2026/WIP/ARTE-21.md](datum/2026/WIP/ARTE-21.md)   ```# node_modules : flattening```
 - [datum/2026/WIP/ARTE-26.md](datum/2026/WIP/ARTE-26.md)   ```# nvim-0.12.6: font loading```
-- [datum/2026/WIP/ARTE-27.md](datum/2026/WIP/ARTE-27.md)   ```# neovide: oddy bar```
 - [datum/2026/WIP/CORTA-16.md](datum/2026/WIP/CORTA-16.md)   ```# gemini-cli : localm```
 - [datum/2026/WIP/CORTA-21.md](datum/2026/WIP/CORTA-21.md)   ```# vllm : library```
 - [datum/2026/WIP/KITE-25.md](datum/2026/WIP/KITE-25.md)   ```# cli : mistral-vibe```
@@ -38,7 +37,6 @@
 - [datum/2026/TODO/ASML-3.md](datum/2026/TODO/ASML-3.md)   ```# Agentic : Workflows```
 - [datum/2026/TODO/ASML-4.md](datum/2026/TODO/ASML-4.md)   ```# Foldable : DNS```
 - [datum/2026/TODO/ASML-5.md](datum/2026/TODO/ASML-5.md)   ```# ptrm : short-range service discovery```
-- [datum/2026/TODO/CMW-2.md](datum/2026/TODO/CMW-2.md)   ```# commonwealth : vault function```
 - [datum/2026/TODO/CORTA-13.md](datum/2026/TODO/CORTA-13.md)   ```# tinygrad : pytorch distribute```
 - [datum/2026/TODO/CORTA-22.md](datum/2026/TODO/CORTA-22.md)   ```# gemma4 : nvfp4```
 - [datum/2026/TODO/CORTA-23.md](datum/2026/TODO/CORTA-23.md)   ```# MCP : first try```
@@ -53,7 +51,6 @@
 - [datum/2026/TODO/GGPU-1.md](datum/2026/TODO/GGPU-1.md)   ```# video : codecs```
 - [datum/2026/TODO/GGPU-2.md](datum/2026/TODO/GGPU-2.md)   ```# Intel : XeSS```
 - [datum/2026/TODO/GGPU-7.md](datum/2026/TODO/GGPU-7.md)   ```# ISSUE :```
-- [datum/2026/TODO/KBG-10.md](datum/2026/TODO/KBG-10.md)   ```# vimpage : knbg```
 - [datum/2026/TODO/KBG-11.md](datum/2026/TODO/KBG-11.md)   ```# TUI upgrade```
 - [datum/2026/TODO/KBG-3.md](datum/2026/TODO/KBG-3.md)   ```# ISSUE : apply yson to PROJECT.md```
 - [datum/2026/TODO/KITE-24.md](datum/2026/TODO/KITE-24.md)   ```# AttentionFlash: HF```
@@ -80,7 +77,6 @@
 - [datum/2026/TODO/VIM-30.md](datum/2026/TODO/VIM-30.md)   ```# lmsh : console page```
 - [datum/2026/TODO/VIM-32.md](datum/2026/TODO/VIM-32.md)   ```# lmsh : instant promptia```
 - [datum/2026/TODO/VIM-48.md](datum/2026/TODO/VIM-48.md)   ```# fgxp: revise TUI```
-- [datum/2026/TODO/VIM-52.md](datum/2026/TODO/VIM-52.md)   ```# vimpage_dbxa: graph wanderer```
 
 ### 4 DONE
 
@@ -100,6 +96,8 @@
 - [datum/2026/DONE/ARTE-22.md](datum/2026/DONE/ARTE-22.md)   ```# lmsh: abacus```
 - [datum/2026/DONE/ARTE-23.md](datum/2026/DONE/ARTE-23.md)   ```# pythonxnv : venv shell```
 - [datum/2026/DONE/ARTE-25.md](datum/2026/DONE/ARTE-25.md)   ```# fedora workstation : 42```
+- [datum/2026/DONE/ARTE-27.md](datum/2026/DONE/ARTE-27.md)   ```# neovide: oddy bar```
+- [datum/2026/DONE/CMW-2.md](datum/2026/DONE/CMW-2.md)   ```# commonwealth : vault function```
 - [datum/2026/DONE/CORTA-10.md](datum/2026/DONE/CORTA-10.md)   ```# gml : profile override by host```
 - [datum/2026/DONE/CORTA-11.md](datum/2026/DONE/CORTA-11.md)   ```# gml8 : custom params```
 - [datum/2026/DONE/CORTA-12.md](datum/2026/DONE/CORTA-12.md)   ```# llama.cpp : specific version```
@@ -144,6 +142,7 @@
 - [datum/2026/DONE/GGPU-6.md](datum/2026/DONE/GGPU-6.md)   ```# ssh config : by dhcp```
 - [datum/2026/DONE/GGPU-8.md](datum/2026/DONE/GGPU-8.md)   ```# llamacpp: cuda deployment```
 - [datum/2026/DONE/GGPU-9.md](datum/2026/DONE/GGPU-9.md)   ```# cuda: version fix ```
+- [datum/2026/DONE/KBG-10.md](datum/2026/DONE/KBG-10.md)   ```# vimpage : knbg```
 - [datum/2026/DONE/KBG-9.md](datum/2026/DONE/KBG-9.md)   ```# kanborg : media insert```
 - [datum/2026/DONE/KITE-26.md](datum/2026/DONE/KITE-26.md)   ```# cli : gemini```
 - [datum/2026/DONE/KITE-28.md](datum/2026/DONE/KITE-28.md)   ```# github : copilot cli```
@@ -195,6 +194,7 @@
 - [datum/2026/DONE/VIM-49.md](datum/2026/DONE/VIM-49.md)   ```# gml8: llm init```
 - [datum/2026/DONE/VIM-4.md](datum/2026/DONE/VIM-4.md)   ```# rc : container x-ray```
 - [datum/2026/DONE/VIM-50.md](datum/2026/DONE/VIM-50.md)   ```# vimpage_geoy: living creature```
+- [datum/2026/DONE/VIM-52.md](datum/2026/DONE/VIM-52.md)   ```# vimpage_dbxa: graph wanderer```
 
 ### 5 BACKLOG
 
