@@ -21,7 +21,7 @@ Memory (~/echo-home/memory/dbxa, DBXA_HOME):
   contexts/c<n>/      card.yaml · console.jsonl (DBXA's lines) · trace.jsonl (turns) · results/r<k>.json ·
                       exports/r<k>-<conn>-<words>.csv|jsonl (a big result written whole; DATA keeps its first rows)
   schema/<conn>.json  the latest snapshot (tree) · schema/<conn>.log.jsonl what changed between snapshots
-                      (schema/docker.json: the containers, so they pin like tables)
+                      (schema/containers.json: the containers, so they pin like tables)
   tools/<name>.yaml   tools dbxa devised (versions kept)
   contexts/c<n>/history.jsonl   requests archived out of the card (the card keeps the last --keep-requests and a
                       digest of the rest; the history action and ===hi search them)
@@ -62,7 +62,7 @@ HOW YOU WORK
 - Optimize by measuring: bench with label "before", change (an index, a setting — the user approves it), bench again with label "after"; say how much faster. Only a change made in this request makes something "faster"; [FACTS] and [NEIGHBOURS] tell what was done before.
 - Keep what you learn: note (a fact about the data, schema or performance, with "about"), learn (a lesson). For a specific or repeated job, make_tool once, then tool.
 - A query keeps its first rows; when there are more, the whole result goes to a file by itself ([EXPORTS]). export writes a whole result when the user wants the data, not a look at it.
-- You also run the databases on this machine (containers under docker or podman: [HOST] says which and how it is set up): status, logs, docker (any docker / podman CLI command: reads run, writes ask the user), backup (verified), restore, provision. Troubleshoot an outage from evidence: status, logs, stats; fix (approved), check it is gone.
+- You also run the databases on this machine (containers under docker or podman: [HOST] says which and how it is set up): status, logs, container (any command of the container CLI, docker or podman: reads run, writes ask the user), backup (verified), restore, provision. Troubleshoot an outage from evidence: status, logs, stats; fix (approved), check it is gone.
 - [INCIDENT]: the incident this context handles; [SEEN BEFORE]: what earlier ones taught. When it is fixed: incident op resolve with cause, fix and lesson.
 - profile an object to learn what its data looks like; what it finds is kept as data facts. [HISTORY] digests older requests; history searches them.
 - Every number you state comes from a result. Never run a destructive statement the user did not ask for.
@@ -82,7 +82,7 @@ ACTIONS ("conn" defaults to the context's connection; each may take "why")
  {"action":"recall","query":".."}                               past contexts, facts, tools
  {"action":"status"}                                            containers, health, cpu/mem, pings, incidents
  {"action":"logs","target":"pg1","tail":200,"grep":"FATAL"}      a container's log (target: container or conn)
- {"action":"docker","cmd":"restart pg1"}                         a docker / podman command (ps, inspect, stats, restart ..)
+ {"action":"container","cmd":"restart pg1"}                      a container command, run by docker or podman ([HOST]) (ps, inspect, stats, restart ..)
  {"action":"backup","conn":"shop"} · {"action":"restore","backup":"b3","target":"new|same"}
  {"action":"provision","engine":"postgres|redis|mongodb|..","name":"pg2","port":55440}   a new database container
  {"action":"incident","op":"note|resolve|status|open|list","text":"..","cause":"..","fix":"..","lesson":".."}
@@ -93,13 +93,13 @@ ACTIONS ("conn" defaults to the context's connection; each may take "why")
 Output ONLY the JSON."""
 
 ACTIONS = ["schema", "query", "explain", "stats", "bench", "change", "export", "tool", "make_tool", "note", "learn",
-           "recall", "ask", "answer", "status", "logs", "docker", "backup", "restore", "provision", "incident", "profile",
+           "recall", "ask", "answer", "status", "logs", "container", "backup", "restore", "provision", "incident", "profile",
            "history", "audit"]
 NO_REPEAT_CHECK = ("answer", "ask", "bench", "status", "logs")
 ALIASES = {"describe": "schema", "structure": "schema", "inspect": "schema", "sql": "query", "run": "query",
            "cypher": "query", "select": "query", "execute": "query", "find": "query", "plan": "explain",
-           "analyze": "explain", "container": "docker", "docker_cmd": "docker", "cli": "docker", "podman": "docker",
-           "podman_cmd": "docker", "log": "logs",
+           "analyze": "explain", "docker": "container", "podman": "container", "docker_cmd": "container",
+           "podman_cmd": "container", "container_cmd": "container", "cli": "container", "log": "logs",
            "tail": "logs", "container_logs": "logs", "health": "status", "monitor": "status", "ps": "status",
            "containers": "status", "snapshot": "backup", "dump_db": "backup", "restore_backup": "restore",
            "create_database": "provision", "new_database": "provision", "create_container": "provision",
@@ -121,7 +121,7 @@ HELP = f"""dbxa {VERSION} — type a request: it becomes the context's goal (the
   ===u <conn>    the context's connection  ·  ===a <name> <url>  add a connection  ·  ===s [conn]  refresh the schema
   ===l  contexts  ·  ===g n  go to context n  ·  ===o <text>  rename the context  ·  ===t  tools  ·  ===r [words] recall
   ===n n  turns per request  ·  ===k  thinking on/off  ·  ===y  auto-approve writes on/off  ·  ===m  Memgraph sync
-The machine (docker or podman):  ===dk <args>  any docker / podman command  ·  ===lg <container|conn> [tail] [grep]  logs  ·
+The machine (containers under docker or podman):  ===ct <args>  a container command (===dk too)  ·  ===lg <container|conn> [tail] [grep]  logs  ·
   ===ps  status  ·  ===mon [on|off|<secs>]  the monitor  ·  ===bk [conn]  a backup (no conn: the list)  ·
   ===rs <bN> [new|same]  restore  ·  ===pv <engine> <name> <port>  a new database container
 Incidents:  ===in  the list  ·  ===in <i>  go to its context  ·  ===in open <text>  ·  ===ir <i> <cause> | <fix> | <lesson>
@@ -165,7 +165,7 @@ def parse_action(raw: str) -> Optional[dict]:
         act["q"] = act.get("query") or act.get("sql") or act.get("cypher") or act.get("command") or fenced(raw)
     if isinstance(act.get("q"), (dict, list)):
         act["q"] = json.dumps(act["q"], ensure_ascii=False)
-    if kind == "docker" and not act.get("cmd"):
+    if kind == "container" and not act.get("cmd"):
         act["cmd"] = act.get("command") or act.get("args") or act.get("q") or fenced(raw)
     if isinstance(act.get("cmd"), list):
         act["cmd"] = " ".join(str(x) for x in act["cmd"])
@@ -1268,13 +1268,13 @@ class Memory:
                             lesson=clip(inc.get("lesson"), 600), ctx=inc.get("context"), space=self.space)
 
     def target_gid(self, target: str) -> Optional[str]:
-        """The graph node an incident is ON: a container (docker/container/<name>) or a connection."""
+        """The graph node an incident is ON: a container (containers/container/<name>) or a connection."""
         if not target:
             return None
         if target.startswith("conn:"):
             self.ensure_conn(target[5:])
             return self.conn_gid(target[5:])
-        return self.ensure_object(f"docker/container/{target}")
+        return self.ensure_object(ops.obj_id(target))
 
     def open_incident(self, key: str, title: str, sev: int, target: str, kind: str, conn: str,
                       detail: str = "") -> Tuple[dict, str]:
@@ -1364,7 +1364,7 @@ class Memory:
             x.setdefault("timeline", []).append({"ts": utc_now(), "kind": "status", "who": who,
                                                  "text": f"resolved: {clip(cause, 300)}"})
             self.save_incident(x)
-        about = [f"docker/container/{x['target']}"] if x.get("target") and not str(x["target"]).startswith("conn:") \
+        about = [ops.obj_id(x['target'])] if x.get("target") and not str(x["target"]).startswith("conn:") \
             else []
         fg = self.fact(f"lesson from incident i{i} ({x.get('target')}: {x.get('title')}): {lesson}"
                        + (f" — cause: {cause}" if cause else "") + (f" — fix: {fix}" if fix else ""), "lesson",
@@ -1962,7 +1962,7 @@ class Agent:
                 objs.append(mem.obj_gid(sid))
         for name in (self.ops.snap.get("containers") or {}):
             if re.search(r"\b" + re.escape(name) + r"\b", text):
-                objs.append(mem.obj_gid(f"docker/container/{name}"))
+                objs.append(mem.obj_gid(ops.obj_id(name)))
         for i in re.findall(r"\bi(\d+)\b", text):
             objs.append(mem.ig(int(i)))
         for bk in re.findall(r"\bb(\d+)\b", text):
@@ -2694,7 +2694,7 @@ class Agent:
             return f"lesson kept ({g.rsplit(':', 1)[-1]})"
         if kind == "make_tool":
             return self.make_tool(n, a)
-        if kind in ("status", "logs", "docker", "backup", "restore", "provision", "incident", "history", "audit"):
+        if kind in ("status", "logs", "container", "backup", "restore", "provision", "incident", "history", "audit"):
             return self.act_ops(n, kind, a, st)
         conn = self.conn_for(n, a)
         adp = self.adapter(conn)
@@ -2833,11 +2833,11 @@ class Agent:
                              "dbxa")
                 st["results"].append(res["id"]) if res.get("id") else None
                 return rd.llm_text(res, args.max_output - 200)
-            if kind == "docker":
+            if kind == "container":
                 cmd = str(a.get("cmd") or "").strip()
                 if not cmd:
-                    return "Error: docker needs \"cmd\" (e.g. \"ps -a\", \"inspect pg1\", \"restart pg1\")"
-                res = o.run_docker(n, cmd, "dbxa", what="docker")
+                    return "Error: container needs \"cmd\" (e.g. \"ps -a\", \"inspect pg1\", \"restart pg1\")"
+                res = o.run_container(n, cmd, "dbxa")
                 st["results"].append(res["id"]) if res.get("id") else None
                 return rd.llm_text(res, args.max_output - 200)
             if kind == "backup":
@@ -2866,7 +2866,7 @@ class Agent:
                 return "\n".join(ops_line(r) for r in recs) or "no audit records match"
         except PermissionError:
             return "System: denied — the user did not approve it. Do without it, or ask."
-        except ops.DockerError as e:
+        except ops.ContainerError as e:
             return f"Error: {e}"
         return f"Error: unknown action {kind}"
 
@@ -3147,7 +3147,7 @@ class Agent:
     # ----- the user's own queries (no LLM)
     def do_direct(self, n: Optional[int], kind: str, q: str, conn: str, extra: dict):
         self.tl.approval = ""
-        if kind in ("docker", "logs", "status", "backup", "restore", "provision"):
+        if kind in ("container", "logs", "status", "backup", "restore", "provision"):
             return self.direct_ops(n, kind, q, extra)
         if not conn:
             conn = self.conn_for(n) if n else (next(iter(self.conns)) if len(self.conns) == 1 else "")
@@ -3241,14 +3241,15 @@ class Agent:
         self.say(f"   ⛁ {conn} · {kind_s} → r{res.get('id')} · {' · '.join(meta)}", "ok", n)
 
     def direct_ops(self, n: Optional[int], kind: str, q: str, extra: dict):
-        """The user's own docker / logs / status / backup / restore / provision (no LLM)."""
+        """The user's own container / logs / status / backup / restore / provision (no LLM)."""
         o = self.ops
         try:
-            if kind == "docker":
-                res = o.run_docker(n, q, "you", approve=False, cancel=False, what="docker")
+            if kind == "container":
+                res = o.run_container(n, q, "you", approve=False, cancel=False)
                 meta = (f"{len(res.get('rows') or [])} rows" if res.get("kind") in ("rows", "docs") else
                         f"{len(res.get('lines') or [])} lines" if res.get("kind") == "logs" else res.get("kind"))
-                self.say(f"   🐳 {o.docker.name} → r{res.get('id')} · {meta} · {rd.fmt_ms(res.get('ms'))}",
+                self.say(f"   {ops.ICON.get(o.cli.name, '▣')} {o.cli.name} → r{res.get('id')} · {meta} · "
+                         f"{rd.fmt_ms(res.get('ms'))}",
                          "err" if res.get("kind") == "error" else "ok", n)
             elif kind == "logs":
                 res = o.logs(n, q, int(extra.get("tail") or 200), str(extra.get("since") or ""),
@@ -3270,7 +3271,7 @@ class Agent:
                 self.say("   ⛁ " + o.provision(n, extra, "you", cancel=False), "ok", n)
         except PermissionError:
             self.say("   (not run)", "dim", n)
-        except (ops.DockerError, db.DbError) as e:
+        except (ops.ContainerError, db.DbError) as e:
             self.say(f"   ✘ {kind}: {line1(e, 400)}", "err", n)
 
     # ----- the context of a request

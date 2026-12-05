@@ -695,8 +695,8 @@ refresh_bars = function()
   w = S.wins.ops
   if valid_win(w) then
     local o = type(st.ops) == "table" and st.ops or {}
-    local eng = nn(o.engine) and tostring(o.engine) or "docker"
-    local host = o.docker == nil and "…" or not o.docker and ("no " .. eng) or (eng .. " " .. tostring(o.version or "")
+    local eng = nn(o.engine) and tostring(o.engine) or "container engine"
+    local host = o.up == nil and "…" or not o.up and ("no " .. eng) or (eng .. " " .. tostring(o.version or "")
       .. " · " .. tostring(o.containers or 0) .. " containers"
       .. ((tonumber(o.monitor) or 0) > 0 and (" · every " .. tostring(o.monitor) .. " s") or " · monitor off"))
     local inc, down = tonumber(o.incidents) or 0, tonumber(o.down) or 0
@@ -1418,7 +1418,7 @@ local function ops_act(how)
   if how == "open" then
     if nn(r.file) then return open_file(r.file) end
     if nn(r.i) then send({ t = "op", op = "incident", i = r.i }); return M.focus("chat") end
-    if nn(r.ct) then return send({ t = "op", op = "pin", id = "docker/container/" .. r.ct, c = c }) end
+    if nn(r.ct) then return send({ t = "op", op = "pin", id = "containers/container/" .. r.ct, c = c }) end
     if nn(r.n) then return view(r.n) end
     if nn(r.b) then return notify("b" .. tostring(r.b) .. ": its file is gone", vim.log.levels.WARN) end
     return

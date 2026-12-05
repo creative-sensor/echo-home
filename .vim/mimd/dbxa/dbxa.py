@@ -30,9 +30,10 @@ backend -> nvim
   {"t":"ops","lines","hls","rows":{row:{"ct"?,"conn"?,"i"?,"n"?,"b"?,"file"?}},"incidents","down"}    the OPS pane:
       containers (ct), incidents (i, n: its context), backups (b, file), the latest audit records
   {"t":"state","busy","dbusy","cyc","pending","current","view","conns":[..],"llm","graph","space","auto_yes","think",
-   "turns","jobs","net","exports","ops":{"docker","engine","version","containers","down","incidents","monitor",
+   "turns","jobs","net","exports","ops":{"up","engine","version","containers","down","incidents","monitor",
    "magnets"}}
-      exports: how many are being written · ops: the machine (the engine up?, docker or podman, containers watched /
+      exports: how many are being written · ops: the machine (up: the container engine answers; engine: docker or
+      podman; containers watched /
       down, open incidents)
   {"t":"cell","title","text"} · {"t":"info","title","text"} · {"t":"ask","kind","text"} · {"t":"alert","text"} ·
   {"t":"exit"}
@@ -51,8 +52,8 @@ Big results: a read with more rows than --fetch (or more bytes than --keep-bytes
 written whole to contexts/c<n>/exports/r<k>-<conn>-<words>.csv|jsonl in the background (streamed by the engine:
 COPY, cursors, HTTP); the result shows ⇩ the file (mark.file), the card lists it, the graph keeps it (:DbxaExport,
 EXPORTED from the context) for recall.
-The machine: dbxa_ops watches the database containers (the docker CLI, or podman when there is no docker: --docker
-auto; every --monitor seconds): state, health, cpu / mem, pings, the new log lines, the engine's events → the audit
+The machine: dbxa_ops watches the database containers (the container CLI: docker, or podman when there is no docker:
+--engine auto; every --monitor seconds): state, health, cpu / mem, pings, the new log lines, the engine's events → the audit
 (audit.jsonl); a signal opens an INCIDENT with a context of
 its own (evidence in its DATA), mitigated when the signal clears, resolved with a cause, a fix and a lesson.
 Magnets: dbxa never leaves the current context by itself. Each step of it (a line, a turn, a request's end) moves the
@@ -810,7 +811,7 @@ class Shell:
         down = [k for k, v in (snap.get("pings") or {}).items() if not v.get("ok")]   # connections that do not answer
         down += [x for x in watched if x in cs and not cs[x]["running"] and x not in links.values() and
                  (cs[x].get("exit_code") not in (0, None) or cs[x].get("oom"))]     # crashed, not ours
-        return {"docker": bool(o.docker.ok), "engine": o.docker.name, "version": o.docker.version,
+        return {"up": bool(o.cli.ok), "engine": o.cli.name, "version": o.cli.version,
                 "containers": len(watched),
                 "down": len(down), "incidents": len(self.mem.incidents(("open", "investigating"))),
                 "monitor": o.interval() if o.thread is not None else 0, "magnets": bool(self.agent.magnets_on),
@@ -820,9 +821,9 @@ class Shell:
         o, mem = self.ops, self.mem
         snap = o.snap
         d = Doc()
-        dk = snap.get("docker") or {"ok": o.docker.ok, "version": o.docker.version, "error": o.docker.error}
-        d.add((f"{o.docker.name} ", "DbxaLabel"), (o.docker.desc().split(" ", 1)[-1] if dk.get("ok") else
-                                                   f"not available: {dk.get('error') or o.docker.error or '?'}",
+        dk = snap.get("cli") or {"ok": o.cli.ok, "version": o.cli.version, "error": o.cli.error}
+        d.add((f"{o.cli.name} ", "DbxaLabel"), (o.cli.desc().split(" ", 1)[-1] if dk.get("ok") else
+                                                   f"not available: {dk.get('error') or o.cli.error or '?'}",
                                                    "DbxaDim" if dk.get("ok") else "DbxaWarn"),
               (f"  · monitor every {o.interval():.0f} s" if o.thread is not None else "  · monitor off (===mon on)",
                "DbxaDim"), (f"  · seen {when(snap.get('ts'))}" if snap.get("ts") else "", "DbxaWhen"))
@@ -1165,7 +1166,7 @@ class Shell:
                          "result goes to one by itself" + ("" if rest == "all" else " · ===f all: every context"),
                          "DbxaDim", c=here)
             return
-        if head in ("===dk", "===lg", "===ps", "===bk", "===rs", "===pv", "===pf", "===mon", "===in", "===ir", "===au",
+        if head in ("===ct", "===dk", "===lg", "===ps", "===bk", "===rs", "===pv", "===pf", "===mon", "===in", "===ir", "===au",
                     "===hi", "===mg"):
             return self.ops_command(t, head, rest, c, here)
         if head in ("===e", "===b", "===st", "===f") or t.startswith("!"):
@@ -1206,13 +1207,13 @@ class Shell:
             self.say(f"» {t}", "DbxaUser", c=n)
             return n
 
-        if head == "===dk":
+        if head in ("===ct", "===dk"):   # ===dk: its old name
             if not rest:
-                return self.say(f"===dk <{o.docker.name} args>: ps -a · inspect <name> · stats · logs --tail 50 <name> · "
+                return self.say(f"===ct <{o.cli.name} args>: ps -a · inspect <name> · stats · logs --tail 50 <name> · "
                                 "restart <name> … (writes run as you typed them; rm / kill / prune ask)"
                                 + (" · podman: pod ps · healthcheck run <name> · generate systemd <name> · kube "
-                                   "generate <name>" if o.docker.name == "podman" else ""), "DbxaWarn", c=None)
-            return a.run_direct(target(), "docker", rest, "", {})
+                                   "generate <name>" if o.cli.name == "podman" else ""), "DbxaWarn", c=None)
+            return a.run_direct(target(), ops.ACTION, rest, "", {})
         if head == "===lg":
             parts = rest.split()
             ref = parts[0] if parts else (mem.card(here).get("conn") if here else "")
@@ -1273,7 +1274,7 @@ class Shell:
             o.wake.set()
             self.on_ops()
             return self.say(f"monitor: {'every %.0f s' % o.interval() if o.interval() > 0 else 'off'}"
-                            + ("" if o.docker.check() else f" · {o.docker.name}: {o.docker.error}"), "DbxaDim", c=None)
+                            + ("" if o.cli.check() else f" · {o.cli.name}: {o.cli.error}"), "DbxaDim", c=None)
         if head == "===in":
             self.say(f"» {t}", "DbxaUser", c=None)
             if rest.startswith("open"):
@@ -1528,8 +1529,8 @@ class Shell:
                 self.say(f"» ===lg {name}", "DbxaUser", c=target)
                 self.agent.run_direct(target, "logs", name, "", {"tail": 300})
             elif op == "ops_inspect" and name:
-                self.say(f"» ===dk inspect {name}", "DbxaUser", c=target)
-                self.agent.run_direct(target, "docker", f"inspect {name}", "", {})
+                self.say(f"» ===ct inspect {name}", "DbxaUser", c=target)
+                self.agent.run_direct(target, ops.ACTION, f"inspect {name}", "", {})
             elif op == "backup" and name:
                 self.say(f"» ===bk {name}", "DbxaUser", c=target)
                 self.agent.run_direct(target, "backup", name, "", {})
@@ -1698,16 +1699,16 @@ class Shell:
         else:
             w(f" db     none found — ===a <name> <url> (or edit {conn_path(mem.home)})", "DbxaWarn")
         o = self.ops
-        if o.docker.check(force=True):
+        if o.cli.check(force=True):
             o.refresh()
-            w(f" host   {o.docker.desc()} · {len(o.snap.get('watched') or [])} database containers · "
+            w(f" host   {o.cli.desc()} · {len(o.snap.get('watched') or [])} database containers · "
               + (f"monitor every {o.interval():.0f} s" if o.interval() > 0 else "monitor off (===mon on)")
               + (f" · {len(mem.incidents(('open', 'investigating')))} open incidents"
                  if mem.incidents(("open", "investigating")) else ""))
-            for x in o.docker.notes:
+            for x in o.cli.notes:
                 w(f"        podman: {x}", "DbxaDim")
         else:
-            w(f" host   {o.docker.name}: {o.docker.error or 'not available'} (the monitor pings the connections)",
+            w(f" host   {o.cli.name}: {o.cli.error or 'not available'} (the monitor pings the connections)",
               "DbxaDim")
         w(f" magnet {'on: related contexts pull; strong ones are pinned and read (===mg)' if self.agent.magnets_on else 'off'}")
         if self.recovered:
@@ -1776,14 +1777,16 @@ def build_parser():
                    "rest goes to the file")
     m = ap.add_argument_group("the machine (database containers, incidents, backups)")
     m.add_argument("--monitor", type=float, default=30, help="seconds between the monitor's looks (0: off)")
-    m.add_argument("--docker", default="auto", help="the container CLI: auto (docker when its daemon answers, else "
-                   "podman), docker, podman, or a path (this machine's engine only)")
+    m.add_argument("--engine", "--docker", dest="engine", default="auto", help="the container engine: auto (docker "
+                   "when its daemon answers, else podman), docker, podman, or a CLI's path (this machine's only; "
+                   "--docker: its old name)")
     m.add_argument("--incident-auto", action="store_true", help="dbxa investigates a new incident by itself")
     m.add_argument("--auto-restart", action="store_true", help="start a database container that crashed (once per "
                    "10 min; audited)")
     m.add_argument("--mem-alert", type=float, default=90, help="memory %% of a container's limit that is an incident")
     m.add_argument("--ping-timeout", type=float, default=5, help="seconds a monitor ping may take")
-    m.add_argument("--docker-timeout", type=float, default=300, help="seconds a docker / podman command may take")
+    m.add_argument("--container-timeout", "--docker-timeout", dest="container_timeout", type=float, default=300,
+                   help="seconds a container command may take")
     m.add_argument("--backup-timeout", type=float, default=3600, help="seconds a backup may take")
     m.add_argument("--profile-rows", type=int, default=5000, help="rows (documents, keys) a data profile samples")
     c = ap.add_argument_group("conversation")

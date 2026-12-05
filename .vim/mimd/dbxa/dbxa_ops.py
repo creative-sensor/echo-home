@@ -1,15 +1,16 @@
 #!/usr/bin/env python
 """
-dbxa's hands on this machine: the container CLI (docker, or podman) and the database servers in containers.
+dbxa's hands on this machine: the database servers in containers, through the container CLI. "container" is the
+generic name (the action, ===ct, the results, the audit); docker and podman are only the engines behind it.
 
-  Docker        the container CLI: docker, or podman when the machine has no docker (--docker auto: docker when its
-                daemon answers, else podman; or --docker podman / a path). One face for both: containers (ps +
+  ContainerCLI  docker, or podman when the machine has no docker (--engine auto: docker when its daemon answers,
+                else podman; or --engine podman / docker / a path). One face for both: containers (ps +
                 inspect), stats, logs (times in UTC), events (in docker's shape), any subcommand. Local only: no -H /
                 --context / --url / --connection (podman on macOS / Windows: its own machine, the default connection).
                 podman: rootless or rootful, its facts (cgroups, linger, podman-restart.service) are notes for the
                 prompt; images are given with their registry (short names fail without a TTY); health checks that
                 podman's systemd timer does not run are run by the monitor (podman healthcheck run)
-  classify      a docker command's level: read (ps, logs, inspect, stats …) · write (start, stop, restart, exec, run,
+  classify      a container command's level: read (ps, logs, inspect, stats …) · write (start, stop, restart, exec, run,
                 cp …: the user approves) · danger (rm, kill, prune, volume rm, exec rm -rf / dropdb / FLUSHALL …:
                 y / n every time); exec is judged by the command it runs (psql -c by its SQL, redis-cli by its command)
   link          which container serves which connection (connections.yaml "container:", else the published port)
@@ -23,7 +24,7 @@ dbxa's hands on this machine: the container CLI (docker, or podman) and the data
                 the connection is added (connections.yaml, mode 600)
   Ops           the monitor (every --monitor seconds): containers and their health, cpu / mem, connection pings,
                 the new log lines (rules: OOM, disk full, corruption, crash, connection limit, recovery, failed
-                logins, deadlocks, error bursts) and docker's events → audit; signals open INCIDENTS (one per target
+                logins, deadlocks, error bursts) and the engine's events → audit; signals open INCIDENTS (one per target
                 while open, its own context), evidence is gathered at once (state, logs, stats, earlier incidents on
                 the same target), and an incident is marked mitigated when its signal clears
 """
@@ -48,8 +49,19 @@ from dbxa_graph import clip, line1, utc_now, when
 from dbxa_render import log_level
 
 
-class DockerError(Exception):
+class ContainerError(Exception):
     pass
+
+
+ACTION = "container"     # the action group (LLM action, results, audit op, approvals); docker / podman: the engines
+SCHEMA = "containers"    # the pseudo-schema of the containers: objects containers/container/<name>
+OLD = "docker"           # the name both had before the engine could be podman (migrated when found)
+ICON = {"docker": "🐳", "podman": "🦭"}
+
+
+def obj_id(name: str) -> str:
+    """A container as an object id (pins, facts, incidents ON it)."""
+    return f"{SCHEMA}/container/{name}"
 
 
 # ---------------------------------------------------------------- images and engines
@@ -145,7 +157,7 @@ def vol_name(m: dict) -> str:
     return n[:12] + "…" if re.fullmatch(r"[0-9a-f]{64}", n) else n
 
 
-# ---------------------------------------------------------------- one container, from docker inspect
+# ---------------------------------------------------------------- one container, from inspect (docker's shape)
 SAFE_ENV = ("POSTGRES_USER", "POSTGRES_DB", "PGDATA", "MONGO_INITDB_ROOT_USERNAME", "MONGO_INITDB_DATABASE",
             "CLICKHOUSE_USER", "CLICKHOUSE_DB", "MEMGRAPH_USER", "TZ")
 
@@ -296,9 +308,9 @@ def podman_notes(f: dict) -> List[str]:
     return notes
 
 
-class Docker:
+class ContainerCLI:
     """The container CLI on this machine: docker, or podman. One face for both: containers as inspect shows them,
-    stats, logs (times in UTC), events (docker's shape). .name is 'docker' or 'podman'."""
+    stats, logs (times in UTC), events (docker's shape). .name is the engine: 'docker' or 'podman'."""
 
     def __init__(self, exe: str = "auto", timeout: float = 60.0):
         self.want = str(exe or "auto").strip()
@@ -313,7 +325,7 @@ class Docker:
         self.pick()
 
     def pick(self):
-        """--docker auto: docker, then podman (check() takes the first whose engine answers); else the one named."""
+        """--engine auto: docker, then podman (check() takes the first whose engine answers); else the one named."""
         auto = self.want.lower() in ("auto", "")
         if auto:
             found = [p for p in (shutil.which("docker"), shutil.which("podman")) if p]
@@ -345,16 +357,16 @@ class Docker:
                                stdin=None if data is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT if merge else subprocess.PIPE, timeout=timeout or self.timeout)
         except subprocess.TimeoutExpired:
-            raise DockerError(f"{name} {args[0] if args else ''}: no answer in {timeout or self.timeout:.0f} s")
+            raise ContainerError(f"{name} {args[0] if args else ''}: no answer in {timeout or self.timeout:.0f} s")
         except OSError as e:
-            raise DockerError(str(e))
+            raise ContainerError(str(e))
         return (p.returncode, p.stdout.decode("utf-8", "replace"),
                 (p.stderr or b"").decode("utf-8", "replace") if not merge else "")
 
     def _run(self, args: List[str], timeout: Optional[float] = None, merge: bool = False,
              data: Optional[bytes] = None) -> Tuple[int, str, str]:
         if not self.exe:
-            raise DockerError(self.error)
+            raise ContainerError(self.error)
         return self._exec(self.exe, args, timeout, merge, data)
 
     def probe(self, exe: str) -> Tuple[bool, str, str, dict]:
@@ -374,7 +386,7 @@ class Docker:
                 if rc == 0 and out.strip():
                     return True, out.strip(), "", {}
             return False, "", line1(err or out, 240) or f"the {name} engine does not answer", {}
-        except DockerError as e:
+        except ContainerError as e:
             return False, "", str(e), {}
 
     @staticmethod
@@ -403,7 +415,7 @@ class Docker:
         return f
 
     def check(self, force: bool = False) -> bool:
-        """The engine answers (looked at most once a minute). With --docker auto and no answer yet, the other CLI
+        """The engine answers (looked at most once a minute). With --engine auto and no answer yet, the other CLI
         is tried too: a machine with podman only, or docker's daemon down and podman up."""
         if not self.exe:
             return False
@@ -430,7 +442,7 @@ class Docker:
     def ps(self) -> List[dict]:
         rc, out, err = self._run(["ps", "-a", "-q", "--no-trunc"], timeout=20)
         if rc:
-            raise DockerError(line1(err, 200))
+            raise ContainerError(line1(err, 200))
         ids = out.split()
         if not ids:
             return []
@@ -439,7 +451,7 @@ class Docker:
         try:
             raw = json.loads(out or "[]")
         except ValueError:
-            raise DockerError(f"{self.name} inspect: " + line1(err or out, 200))
+            raise ContainerError(f"{self.name} inspect: " + line1(err or out, 200))
         return [c for c in (container_of(x) for x in raw if isinstance(x, dict)) if not c.get("infra")]
 
     def stats(self) -> Dict[str, dict]:
@@ -450,7 +462,7 @@ class Docker:
             fmt, keys = "{{json .}}", ()
         rc, out, err = self._run(["stats", "--no-stream", "--format", fmt], timeout=40)
         if rc:
-            raise DockerError(line1(err, 200))
+            raise ContainerError(line1(err, 200))
         res = {}
         for ln in out.splitlines():
             if keys:
@@ -483,7 +495,7 @@ class Docker:
             args += ["--until", str(until)]
         rc, out, _ = self._run(args + [name], timeout=30, merge=True)
         if rc:
-            raise DockerError(line1(out, 300) or f"{self.name} logs {name} failed")
+            raise ContainerError(line1(out, 300) or f"{self.name} logs {name} failed")
         lines = out.splitlines()
         return [log_utc(ln) for ln in lines] if self.name == "podman" else lines
 
@@ -491,7 +503,7 @@ class Docker:
         rc, out, err = self._run(["events", "--since", str(int(since)), "--until", str(int(until)),
                                   "--filter", "type=container", "--format", "{{json .}}"], timeout=20)
         if rc:
-            raise DockerError(line1(err, 200))
+            raise ContainerError(line1(err, 200))
         res = []
         for ln in out.splitlines():
             try:
@@ -505,13 +517,13 @@ class Docker:
     def stream_to_file(self, args: List[str], path: str, timeout: float, cancel=None) -> str:
         """<cli> <args> with its stdout written to path (.part, then renamed); its stderr comes back."""
         if not self.exe:
-            raise DockerError(self.error)
+            raise ContainerError(self.error)
         return stream_cmd([self.exe] + [str(a) for a in args], path, timeout, cancel)
 
     def feed(self, args: List[str], path: str, timeout: float) -> Tuple[int, str]:
         """<cli> <args> reading the file at path on its stdin (a restore, a verify); (rc, output)."""
         if not self.exe:
-            raise DockerError(self.error)
+            raise ContainerError(self.error)
         with open(path, "rb") as f:
             try:
                 p = subprocess.run([self.exe] + [str(a) for a in args], stdin=f, stdout=subprocess.PIPE,
@@ -578,12 +590,12 @@ def stream_cmd(cmd: List[str], path: str, timeout: float, cancel=None) -> str:
             os.remove(part)
         except OSError:
             pass
-        raise DockerError(why[0] if why else (line1(text, 400) or f"exit {rc}"))
+        raise ContainerError(why[0] if why else (line1(text, 400) or f"exit {rc}"))
     os.replace(part, path)
     return text
 
 
-# ---------------------------------------------------------------- docker commands: parse, classify, shape
+# ---------------------------------------------------------------- container commands: parse, classify, shape
 GLOBAL_REFUSED = ("-H", "--host", "-c", "--context", "--config", "--tls", "--tlsverify", "--tlscacert", "--tlscert",
                   "--tlskey", "-r", "--remote", "--url", "--connection", "--identity", "--root", "--runroot",
                   "--storage-driver", "--storage-opt", "--runtime", "--cgroup-manager", "--ssh", "--module")
@@ -645,20 +657,20 @@ DANGER_WORDS = re.compile(r"\b(rm\s+-[a-z]*[rf]|dropdb|dropuser|pg_resetwal|pg_r
                           r"\.dropDatabase|\.drop\(\)|deleteMany\(\s*\{\s*\}\s*\))", re.I)
 
 
-def docker_args(cmd) -> List[str]:
+def cli_args(cmd) -> List[str]:
     """A docker / podman command (text or list) as its arguments, without 'docker' / 'podman'; refuses remote
     engines (-H, --context, --url, --connection …): the default engine of this machine only."""
     args = shlex.split(cmd) if isinstance(cmd, str) else [str(x) for x in cmd]
     if args and os.path.basename(args[0]).lower() in ("docker", "docker.exe", "podman", "podman.exe", "podman-remote"):
         args = args[1:]
     if not args:
-        raise DockerError("<command> …: ps, logs <name>, stats, inspect <name>, restart <name> …")
+        raise ContainerError("<command> …: ps, logs <name>, stats, inspect <name>, restart <name> …")
     while args and args[0].startswith("-"):
         f = args[0].split("=", 1)[0]
         if f in GLOBAL_REFUSED:
-            raise DockerError("dbxa runs containers on this machine only (no -H / --context / --url / --connection / "
+            raise ContainerError("dbxa runs containers on this machine only (no -H / --context / --url / --connection / "
                               "--root …)")
-        raise DockerError(f"the global flag {args[0]} is not taken: put the subcommand first")
+        raise ContainerError(f"the global flag {args[0]} is not taken: put the subcommand first")
     return args
 
 
@@ -769,11 +781,11 @@ def prepare(args: List[str], podman: bool = False) -> List[str]:
     a = list(args)
     if podman:
         if sub == "unshare" or (sub == "system" and a[1:2] == ["service"]):
-            raise DockerError(f"podman {sub}{' service' if sub == 'system' else ''} needs a terminal or runs forever")
+            raise ContainerError(f"podman {sub}{' service' if sub == 'system' else ''} needs a terminal or runs forever")
         if sub == "machine" and a[1:2] == ["ssh"] and len([x for x in a[2:] if not x.startswith("-")]) < 2:
-            raise DockerError("podman machine ssh <machine> <command>: an interactive ssh needs a terminal")
+            raise ContainerError("podman machine ssh <machine> <command>: an interactive ssh needs a terminal")
         if any(x.startswith("--showsecret") for x in a):
-            raise DockerError("dbxa does not show secrets (--showsecret)")
+            raise ContainerError("dbxa does not show secrets (--showsecret)")
         if sub in ("run", "create") or (sub == "container" and a[1:2] in (["run"], ["create"])):
             k = 1 if sub != "container" else 2
             opts, rest = _split_opts(a[k:], RUN_VAL)
@@ -795,7 +807,7 @@ def prepare(args: List[str], podman: bool = False) -> List[str]:
             a.insert(1 if sub == "stats" else 2, "--no-stream")
     if sub == "logs" or (sub in ("container", "compose", "pod") and len(a) > 1 and a[1] == "logs"):
         if any(x in ("-f", "--follow") for x in a):
-            raise DockerError("logs -f follows forever: use --tail / --since")
+            raise ContainerError("logs -f follows forever: use --tail / --since")
         if not any(x in ("--tail", "--since") or (x == "-n" and not podman) or x.startswith(("--tail=", "--since="))
                    for x in a):
             a.insert(len(a) - 1, "--tail")
@@ -817,7 +829,7 @@ def prepare(args: List[str], podman: bool = False) -> List[str]:
     if sub == "run" and not any(x in ("-d", "--detach", "--rm") for x in a):
         a.insert(1, "-d")
     if sub == "attach":
-        raise DockerError("attach needs a terminal: use logs, or exec <cmd>")
+        raise ContainerError("attach needs a terminal: use logs, or exec <cmd>")
     return a
 
 
@@ -845,7 +857,7 @@ def cell(key: str, v):
 
 
 def shape(args: List[str], rc: int, out: str, err: str, ms: float) -> dict:
-    """A docker command's output as a DATA result: rows (JSON lines), logs, documents (inspect) or text."""
+    """A container command's output as a DATA result: rows (JSON lines), logs, documents (inspect) or text."""
     if rc != 0:
         return {"kind": "error", "error": (err.strip() or out.strip() or f"exit {rc}")[:4000], "ms": round(ms, 1)}
     sub = args[0]
@@ -1044,7 +1056,7 @@ def redis_auth(cfg: dict) -> List[str]:
     return out
 
 
-def backup(dock: Docker, conn: str, cfg: dict, engine: str, container: str, adapter, dest: str,
+def backup(dock: "ContainerCLI", conn: str, cfg: dict, engine: str, container: str, adapter, dest: str,
            timeout: float = 3600, cancel=None) -> dict:
     """A backup of connection conn into folder dest; {"path","method","note"} (sha256, bytes, verify: added later)."""
     os.makedirs(dest, exist_ok=True)
@@ -1060,7 +1072,7 @@ def backup(dock: Docker, conn: str, cfg: dict, engine: str, container: str, adap
         if shutil.which("pg_dump"):
             note = stream_cmd(["pg_dump", "-Fc", "-d", url], path, timeout, cancel)
             return {"path": path, "method": "pg_dump -Fc (this machine)", "note": note}
-        raise DockerError("no container and no pg_dump on this machine")
+        raise ContainerError("no container and no pg_dump on this machine")
     if engine == "mongodb":
         path = os.path.join(dest, f"{st}-{conn}.archive.gz")
         if container and dock.exe:
@@ -1071,7 +1083,7 @@ def backup(dock: Docker, conn: str, cfg: dict, engine: str, container: str, adap
             note = stream_cmd(["mongodump", "--uri", db.expand(cfg["url"]), "--archive", "--gzip", "--quiet"], path,
                               timeout, cancel)
             return {"path": path, "method": "mongodump (this machine)", "note": note}
-        raise DockerError("no container and no mongodump on this machine")
+        raise ContainerError("no container and no mongodump on this machine")
     if engine == "redis":
         path = os.path.join(dest, f"{st}-{conn}.rdb")
         if container and dock.exe:
@@ -1088,7 +1100,7 @@ def backup(dock: Docker, conn: str, cfg: dict, engine: str, container: str, adap
             except OSError:
                 pass
             return {"path": path, "method": "redis-cli --rdb (this machine)", "note": ""}
-        raise DockerError("no container and no redis-cli on this machine")
+        raise ContainerError("no container and no redis-cli on this machine")
     if engine == "sqlite":
         import sqlite3
         path = os.path.join(dest, f"{st}-{os.path.basename(adapter.path)}")
@@ -1119,7 +1131,7 @@ def backup(dock: Docker, conn: str, cfg: dict, engine: str, container: str, adap
                 f.write(str(rec[0]).rstrip() + "\n")
                 n += 1
                 if cancel is not None and cancel.is_set():
-                    raise DockerError("stopped by the user")
+                    raise ContainerError("stopped by the user")
         os.replace(path + ".part", path)
         return {"path": path, "method": "memgraph DUMP DATABASE (the whole instance)", "note": f"{n} statements"}
     if engine == "clickhouse":
@@ -1137,16 +1149,16 @@ def backup(dock: Docker, conn: str, cfg: dict, engine: str, container: str, adap
                               data=f"SELECT * FROM `{t}` FORMAT Native".encode(), auth=adapter.auth, stream=True,
                               timeout=(5, timeout))
             if r.status_code != 200:
-                raise DockerError(line1(r.text, 300))
+                raise ContainerError(line1(r.text, 300))
             with open(os.path.join(path, f"{t}.native"), "wb") as f:
                 for chunk in r.iter_content(1 << 16):
                     f.write(chunk)
             n += 1
         return {"path": path, "method": "clickhouse SHOW CREATE + Native per table", "note": f"{n} tables"}
-    raise DockerError(f"no backup for {engine} yet (neo4j: neo4j-admin database dump, with the database stopped)")
+    raise ContainerError(f"no backup for {engine} yet (neo4j: neo4j-admin database dump, with the database stopped)")
 
 
-def verify(dock: Docker, rec: dict, cfg: dict, engine: str, container: str) -> dict:
+def verify(dock: "ContainerCLI", rec: dict, cfg: dict, engine: str, container: str) -> dict:
     """{"ok", "detail"}: the backup read back (a listing, a dry run, a check), not restored."""
     path = rec["path"]
     try:
@@ -1204,19 +1216,19 @@ def verify(dock: Docker, rec: dict, cfg: dict, engine: str, container: str) -> d
         if engine == "clickhouse":
             files = os.listdir(path)
             return {"ok": bool(files), "detail": f"{sum(f.endswith('.sql') for f in files)} tables"}
-    except (OSError, DockerError, subprocess.TimeoutExpired) as e:
+    except (OSError, ContainerError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "detail": line1(e, 300)}
     return {"ok": None, "detail": "no check for this engine"}
 
 
 def restore_plan(rec: dict, cfg: dict, engine: str, container: str, target: str) -> dict:
-    """What a restore does: {"level", "text", "steps": [docker args lists], "feed": index of the step reading the file}.
+    """What a restore does: {"level", "text", "steps": [container CLI args lists], "feed": index of the step reading the file}.
     target "new" (the default) restores beside the original; "same" over it."""
     same = target == "same"
     path = rec["path"]
     if engine == "postgres":
         if not container:
-            raise DockerError("a postgres restore runs through its container (none is linked)")
+            raise ContainerError("a postgres restore runs through its container (none is linked)")
         user, pw, dbn, _ = pg_parts(cfg)
         env = ["-e", f"PGPASSWORD={pw}"] if pw else []
         if same:
@@ -1230,7 +1242,7 @@ def restore_plan(rec: dict, cfg: dict, engine: str, container: str, target: str)
                 "feed": 1, "db": new}
     if engine == "mongodb":
         if not container:
-            raise DockerError("a mongodb restore runs through its container (none is linked)")
+            raise ContainerError("a mongodb restore runs through its container (none is linked)")
         base = ["exec", "-i", container, "mongorestore", "--archive", "--gzip"] + mongo_auth(cfg)
         if same:
             return {"level": "danger", "text": f"mongorestore --drop in {container} (collections replaced)",
@@ -1240,7 +1252,7 @@ def restore_plan(rec: dict, cfg: dict, engine: str, container: str, target: str)
                                   "--nsTo", "$db$_restore.$col$"]], "feed": 0}
     if engine == "redis":
         if not container:
-            raise DockerError("a redis restore replaces dump.rdb in its container (none is linked)")
+            raise ContainerError("a redis restore replaces dump.rdb in its container (none is linked)")
         return {"level": "danger", "text": f"stop {container}, replace /data/dump.rdb, start it (every key replaced)",
                 "steps": [["stop", container], ["cp", path, f"{container}:/data/dump.rdb"], ["start", container]],
                 "feed": -1}
@@ -1248,7 +1260,7 @@ def restore_plan(rec: dict, cfg: dict, engine: str, container: str, target: str)
         return {"level": "danger" if same else "write",
                 "text": ("replace the database file (the old one kept as .before-restore)" if same else
                          "a copy beside the database file"), "steps": [], "feed": -1, "sqlite": True}
-    raise DockerError(f"no restore for {engine} yet")
+    raise ContainerError(f"no restore for {engine} yet")
 
 
 # ---------------------------------------------------------------- new database containers
@@ -1275,13 +1287,13 @@ PROVISION = {
 
 
 def provision_plan(engine: str, name: str, port: int, version: str = "", memory: str = "") -> dict:
-    """{"args": docker run args, "cfg": the connection, "pw"}: a database container on 127.0.0.1:port."""
+    """{"args": the run args, "cfg": the connection, "pw"}: a database container on 127.0.0.1:port."""
     engine = {"pg": "postgres", "postgresql": "postgres", "mongo": "mongodb"}.get(engine, engine)
     spec = PROVISION.get(engine)
     if not spec:
-        raise DockerError(f"provision engines: {', '.join(PROVISION)}")
+        raise ContainerError(f"provision engines: {', '.join(PROVISION)}")
     if not re.match(r"^[a-zA-Z0-9][\w.-]{0,62}$", name or ""):
-        raise DockerError("a container name: letters, digits, _ . -")
+        raise ContainerError("a container name: letters, digits, _ . -")
     v = str(version or spec["v"])
     pw = secrets.token_urlsafe(18).replace("-", "x").replace("_", "y")
     image = spec["image"].format(v=v)
@@ -1309,14 +1321,15 @@ def provision_plan(engine: str, name: str, port: int, version: str = "", memory:
 
 # ---------------------------------------------------------------- the monitor and the operations
 class Ops:
-    """The maintainer: the monitor thread, and the docker / logs / status / backup / restore / provision / incident
+    """The maintainer: the monitor thread, and the container / logs / status / backup / restore / provision / incident
     actions of the agent (agent.act and the user's === commands come here)."""
 
     def __init__(self, agent):
         self.agent = agent
         self.mem = agent.mem
         self.args = agent.args
-        self.docker = Docker(getattr(self.args, "docker", "auto") or "auto")
+        self.cli = ContainerCLI(getattr(self.args, "engine", "auto") or "auto")
+        self.migrate()
         self.lock = threading.RLock()
         self.snap: dict = {"ts": None, "containers": {}, "stats": {}, "pings": {}, "logs": {}, "links": {}}
         self.series: Dict[Tuple[str, str], collections.deque] = collections.defaultdict(
@@ -1340,6 +1353,28 @@ class Ops:
         self.on_alert: Callable = lambda text, c=None: None
 
     # ----- helpers
+    def migrate(self):
+        """Memory written while both were 'docker': the pseudo-schema file, pins, the approvals kept as 'always'."""
+        mem = self.mem
+        try:
+            for ext in (".json", ".log.jsonl"):
+                a, b = os.path.join(mem.home, "schema", OLD + ext), os.path.join(mem.home, "schema", SCHEMA + ext)
+                if os.path.exists(a) and not os.path.exists(b):
+                    os.replace(a, b)
+            tr = mem.state.get("trusted") or {}
+            if OLD in tr:
+                tr[ACTION] = list(dict.fromkeys((tr.get(ACTION) or []) + (tr.pop(OLD) or [])))
+                mem.save_state()
+            old = f"{OLD}/container/"
+            for c in mem.cards():
+                n = int(c.get("n") or 0)
+                if n and any(str(p.get("id") if isinstance(p, dict) else p).startswith(old) for p in c.get("pinned") or []):
+                    mem.update(n, lambda cc: cc.update(pinned=[
+                        dict(p, id=obj_id(str(p["id"])[len(old):]), conn=SCHEMA) if isinstance(p, dict) and
+                        str(p.get("id")).startswith(old) else p for p in cc.get("pinned") or []]))
+        except Exception as e:  # noqa: BLE001 — a failed migration only leaves old names
+            self.say(f"⚠ migrating docker → container names: {type(e).__name__}: {line1(e, 160)}", "warn", None)
+
     def say(self, text: str, col: str = "plain", c=None):
         """A line in context c's console (None: the DBXA pane only, not kept)."""
         self.agent.say(text, col, c if c else 0)
@@ -1373,11 +1408,11 @@ class Ops:
 
     def refresh(self):
         """Containers and links now (outside a tick: a command needs them)."""
-        if not self.docker.check():
+        if not self.cli.check():
             return
         try:
-            cs = self.docker.ps()
-        except DockerError:
+            cs = self.cli.ps()
+        except ContainerError:
             return
         with self.lock:
             links = link(self.agent.conns, cs)
@@ -1412,7 +1447,7 @@ class Ops:
         """[HOST] for a prompt: the context's container first, the incident's, then the other database containers;
         the open incidents."""
         if not self.snap.get("ts") and not self.snap.get("containers"):
-            if not self.docker.exe or not self.docker.check():
+            if not self.cli.exe or not self.cli.check():
                 return ""
             self.refresh()
         names = []
@@ -1431,11 +1466,11 @@ class Ops:
                                                     for x in incs[-5:]))
         if not lines:
             return ""
-        head = f"[HOST] database containers on this machine ({self.docker.desc()}" \
+        head = f"[HOST] database containers on this machine ({self.cli.desc()}" \
                + (f", seen {when(self.snap.get('ts'))}" if self.snap.get("ts") else "") + ")"
-        if self.docker.name == "podman":
-            lines += [f" podman: {x}" for x in self.docker.notes] + [
-                " podman: the docker action runs podman (docker's subcommands, plus pod, kube, generate, healthcheck, "
+        if self.cli.name == "podman":
+            lines += [f" podman: {x}" for x in self.cli.notes] + [
+                " podman: the container action runs podman (docker's subcommands, plus pod, kube, generate, healthcheck, "
                 "quadlet, machine); give images with their registry (docker.io/library/postgres:17)"]
         return head + "\n" + "\n".join(lines)
 
@@ -1466,18 +1501,18 @@ class Ops:
     def tick(self):
         now = int(time.time())
         prev = dict(self.snap.get("containers") or {})
-        dock_ok = self.docker.check()
+        cli_ok = self.cli.check()
         cs: List[dict] = []
         stats: Dict[str, dict] = {}
-        if dock_ok:
+        if cli_ok:
             try:
-                cs = self.docker.ps()
-            except DockerError as e:
-                self.docker.error = str(e)
+                cs = self.cli.ps()
+            except ContainerError as e:
+                self.cli.error = str(e)
             try:
                 if any(c["running"] for c in cs):
-                    stats = self.docker.stats()
-            except DockerError:
+                    stats = self.cli.stats()
+            except ContainerError:
                 stats = {}
         conns = dict(self.agent.conns)
         links = link(conns, cs) if cs else {}
@@ -1493,17 +1528,17 @@ class Ops:
                 continue
             since = self.log_since.get(c["name"], now - max(60, int(self.interval() or 30)))
             try:
-                lines = self.docker.logs(c["name"], tail=2000, since=str(since))
-            except DockerError:
+                lines = self.cli.logs(c["name"], tail=2000, since=str(since))
+            except ContainerError:
                 lines = []
             self.log_since[c["name"]] = now
             hits = scan_logs(lines)
             errs = [ln for ln in lines if log_level(ln) == "err"]
             logscan[c["name"]] = {"lines": len(lines), "errors": len(errs), "hits": hits, "last_err": errs[-8:]}
         # the engine's events → audit (a health event only when the health changed: podman sends every check)
-        if dock_ok:
+        if cli_ok:
             try:
-                for ev in self.docker.events(self.events_since, now):
+                for ev in self.cli.events(self.events_since, now):
                     attrs = (ev.get("Actor") or {}).get("Attributes") or {}
                     name = attrs.get("name") or ""
                     act = str(ev.get("Action") or ev.get("status") or "")
@@ -1512,18 +1547,18 @@ class Ops:
                             continue
                         self.health_seen[name] = act
                     if name in watched and act.split("_")[0].split(":")[0] not in QUIET_EVENTS:
-                        self.mem.audit(who=self.docker.name, op="event", target=name, text=f"{act}" + (
+                        self.mem.audit(who=self.cli.name, op="event", target=name, text=f"{act}" + (
                             f" exitCode={attrs['exitCode']}" if attrs.get("exitCode") else ""), level="info", ok=True,
                             ts=utc_now(float(ev.get("time") or now)))
-            except DockerError:
+            except ContainerError:
                 pass
             self.events_since = now + 1
         with self.lock:
             self.snap = {"ts": utc_now(), "containers": {c["name"]: c for c in cs}, "stats": stats, "pings": pings,
                          "logs": logscan, "links": links, "watched": sorted(watched),
-                         "docker": {"ok": dock_ok, "version": self.docker.version, "error": self.docker.error,
-                                    "engine": self.docker.name, "desc": self.docker.desc(),
-                                    "notes": list(self.docker.notes)}}
+                         "cli": {"ok": cli_ok, "version": self.cli.version, "error": self.cli.error,
+                                    "engine": self.cli.name, "desc": self.cli.desc(),
+                                    "notes": list(self.cli.notes)}}
         for name in watched:
             s = stats.get(name) or {}
             self.series[(name, "cpu")].append(s.get("cpu") or 0.0)
@@ -1534,8 +1569,8 @@ class Ops:
                                              "cpu": (stats.get(n) or {}).get("cpu"), "mem": (stats.get(n) or {}).get("mem")}
                                          for n, c in self.snap["containers"].items() if n in watched},
                           "pings": {k: (v.get("ms") if v.get("ok") else None) for k, v in pings.items()}})
-        self.docker_schema(cs)
-        if dock_ok and self.docker.name == "podman":
+        self.container_schema(cs)
+        if cli_ok and self.cli.name == "podman":
             self.podman_health(cs, watched)
         # rules → incidents; clear what recovered
         for sig in self.signals(prev, self.snap):
@@ -1583,8 +1618,8 @@ class Ops:
             if not last or now - last < max(3 * c["health_every"], 2 * (self.interval() or 30), 20):
                 continue
             try:
-                rc, out, err = self.docker._run(["healthcheck", "run", c["name"]], timeout=60)
-            except DockerError as e:
+                rc, out, err = self.cli._run(["healthcheck", "run", c["name"]], timeout=60)
+            except ContainerError as e:
                 rc, out, err = 1, "", str(e)
             res = (out or err).strip() or ("healthy" if rc == 0 else f"exit {rc}")
             if c["name"] not in self.health_own:
@@ -1596,23 +1631,23 @@ class Ops:
                                error="" if rc == 0 else line1(res, 200))
             c["health"] = "healthy" if rc == 0 else ("unhealthy" if rc == 1 and "unhealthy" in res else c["health"])
 
-    def docker_schema(self, cs: List[dict]):
-        """Containers as a pseudo-schema 'docker' (pins, describe and facts work on them as on tables)."""
-        nodes = [{"id": "docker", "parent": None, "kind": "conn", "name": "docker", "path": "docker",
-                  "detail": f"{self.docker.desc()} · {len(cs)} containers",
-                  "meta": {"engine": "docker", "cli": self.docker.name}}]
+    def container_schema(self, cs: List[dict]):
+        """Containers as a pseudo-schema 'containers' (pins, describe and facts work on them as on tables)."""
+        nodes = [{"id": SCHEMA, "parent": None, "kind": "conn", "name": SCHEMA, "path": SCHEMA,
+                  "detail": f"{self.cli.desc()} · {len(cs)} containers",
+                  "meta": {"engine": SCHEMA, "cli": self.cli.name}}]
         for c in cs:
             if not c["engine"] and c["name"] not in (self.snap.get("links") or {}).values():
                 continue
-            nodes.append({"id": f"docker/container/{c['name']}", "parent": "docker", "kind": "container",
+            nodes.append({"id": obj_id(c["name"]), "parent": SCHEMA, "kind": "container",
                           "name": c["name"], "path": c["name"],
                           "detail": f"{c['image']} · {state_text(c)}" + (f" · {ports_text(c)}" if c["ports"] else ""),
                           "meta": {"engine": c["engine"], "image": c["image"], "state": c["state"],
                                    "health": c["health"], "restarts": c["restarts"],
                                    "volumes": [vol_name(m) for m in c["mounts"]]}})
-        old = self.mem.load_schema("docker")
+        old = self.mem.load_schema(SCHEMA)
         if [(n["id"], n["detail"]) for n in old.get("nodes") or []] != [(n["id"], n["detail"]) for n in nodes]:
-            self.mem.save_schema("docker", "docker", nodes)
+            self.mem.save_schema(SCHEMA, SCHEMA, nodes)
 
     # ----- rules
     def signals(self, prev: Dict[str, dict], snap: dict) -> List[dict]:
@@ -1712,12 +1747,12 @@ class Ops:
         mem.update(n, lambda cc: cc.update(title=clip(f"⚠ i{i} {sig['title']}", 80), incident=i, status="open"))
         mem.link_incident(i, n)
         if ct:
-            mem.pin(n, f"docker/container/{ct}")
+            mem.pin(n, obj_id(ct))
         self.say(f" ⚠ INCIDENT i{i} · sev{inc['sev']} · {sig['title']} · {when(utc_now())} ", "err", n)
         if sig.get("detail"):
             self.say(f"   {clip(sig['detail'], 600)}", "warn", n)
         # evidence
-        if ct and self.docker.ok:
+        if ct and self.cli.ok:
             cobj = self.container(ct)
             if cobj:
                 rows = [[k, v] for k, v in (("state", state_text(cobj)), ("image", cobj["image"]),
@@ -1729,18 +1764,18 @@ class Ops:
                                             ("started", cobj.get("started")), ("finished", cobj.get("finished")),
                                             ("ports", ports_text(cobj)),
                                             ("volumes", ", ".join(vol_name(m) for m in cobj["mounts"])))]
-                agent.keep(n, db.rows_result(["item", "value"], ["text", "text"], rows, 100, 0.0), "docker",
-                           f"{self.docker.name} inspect {ct}", "evidence: state", "monitor")
+                agent.keep(n, db.rows_result(["item", "value"], ["text", "text"], rows, 100, 0.0), ACTION,
+                           f"{self.cli.name} inspect {ct}", "evidence: state", "monitor")
             try:
                 t0 = time.time()
-                lines = self.docker.logs(ct, tail=150)
+                lines = self.cli.logs(ct, tail=150)
                 agent.keep(n, {"kind": "logs", "lines": lines, "target": ct, "ms": round((time.time() - t0) * 1000, 1)},
-                           "docker", f"{self.docker.name} logs --tail 150 {ct}", "evidence: logs", "monitor")
-            except DockerError as e:
+                           ACTION, f"{self.cli.name} logs --tail 150 {ct}", "evidence: logs", "monitor")
+            except ContainerError as e:
                 self.say(f"   (logs: {e})", "dim", n)
         if sig.get("lines"):
             agent.keep(n, {"kind": "logs", "lines": sig["lines"], "target": ct or conn, "ms": 0},
-                       "docker", f"the log lines that matched ({sig['kind']})", "evidence: matches", "monitor")
+                       ACTION, f"the log lines that matched ({sig['kind']})", "evidence: matches", "monitor")
         seen = mem.similar_incidents(i)
         if seen:
             self.say("   SEEN BEFORE:", "move", n)
@@ -1813,26 +1848,26 @@ class Ops:
                 continue
             self.restarted[ct] = now
             try:
-                rc, out, err = self.docker._run(["start", ct], timeout=60)
+                rc, out, err = self.cli._run(["start", ct], timeout=60)
                 ok = rc == 0
-            except DockerError as e:
+            except ContainerError as e:
                 ok, err = False, str(e)
-            self.mem.audit(who="monitor", op="docker", target=ct, text=f"{self.docker.name} start {ct} (--auto-restart)",
+            self.mem.audit(who="monitor", op=ACTION, target=ct, text=f"{self.cli.name} start {ct} (--auto-restart)",
                            level="write", approval="policy", ok=ok, error="" if ok else line1(err, 200))
-            self.mem.incident_event(inc["id"], f"auto-restart: {self.docker.name} start {ct} → {'ok' if ok else err}",
+            self.mem.incident_event(inc["id"], f"auto-restart: {self.cli.name} start {ct} → {'ok' if ok else err}",
                                     "action", "monitor")
             self.say(f"   ↻ i{inc['id']}: started {ct} again (--auto-restart): {'ok' if ok else line1(err, 120)}",
                      "warn" if ok else "err", inc.get("context"))
 
     # ----- the agent's actions
-    def run_docker(self, n: Optional[int], cmd, by: str, approve: bool = True, cancel: bool = True,
+    def run_container(self, n: Optional[int], cmd, by: str, approve: bool = True, cancel: bool = True,
                    what: str = "") -> dict:
-        args = prepare(docker_args(cmd), podman=self.docker.name == "podman")
+        args = prepare(cli_args(cmd), podman=self.cli.name == "podman")
         level, why = classify(args)
-        text = mask_cmd(f"{self.docker.name} " + shlex.join(args))
+        text = mask_cmd(f"{self.cli.name} " + shlex.join(args))
         if approve or level == "danger":
-            if not self.agent.allowed("docker", level, why, text, n, what or "docker", cancel, fp=fingerprint(args)):
-                self.mem.audit(who=by, c=n, op="docker", target=self.target_in(args), text=text, level=level,
+            if not self.agent.allowed(ACTION, level, why, text, n, what or ACTION, cancel, fp=fingerprint(args)):
+                self.mem.audit(who=by, c=n, op=ACTION, target=self.target_in(args), text=text, level=level,
                                approval="denied", ok=False)
                 raise PermissionError("denied")
         if args[0] in ("stop", "restart", "kill", "rm", "pause") or (args[0] == "container" and len(args) > 1 and
@@ -1843,19 +1878,19 @@ class Ops:
         t0 = time.time()
         is_logs = args[0] == "logs" or args[1:2] == ["logs"]
         try:   # logs: the container's stderr too (postgres, redis … log there)
-            rc, out, err = self.docker._run(args, timeout=float(getattr(self.args, "docker_timeout", 300) or 300),
+            rc, out, err = self.cli._run(args, timeout=float(getattr(self.args, "container_timeout", 300) or 300),
                                             merge=is_logs)
-        except DockerError as e:
+        except ContainerError as e:
             rc, out, err = 1, "", str(e)
         ms = (time.time() - t0) * 1000
-        if self.docker.name == "podman" and rc == 0 and is_logs:
+        if self.cli.name == "podman" and rc == 0 and is_logs:
             out = "\n".join(log_utc(ln) for ln in out.splitlines())   # podman's local times → UTC, as docker's
         res = shape(args, rc, out, err, ms)
-        self.mem.audit(who=by, c=n, op="docker", target=self.target_in(args), text=text, level=level,
+        self.mem.audit(who=by, c=n, op=ACTION, target=self.target_in(args), text=text, level=level,
                        approval=self.agent.approval(), ok=rc == 0, ms=round(ms, 1),
                        error="" if rc == 0 else line1(err or out, 300))
         sub = args[1] if args[0] == "container" and len(args) > 1 else args[0]
-        res = self.agent.keep(n, res, "docker", text, what or f"{self.docker.name} {sub}", by)
+        res = self.agent.keep(n, res, ACTION, text, what or f"{self.cli.name} {sub}", by)
         if level != "read":
             self.wake.set()
         return res
@@ -1873,9 +1908,9 @@ class Ops:
             self.refresh()
             ct, conn = self.target_of(ref)
         if not ct:
-            raise DockerError(f"no container for {ref!r} (containers: {', '.join(self.snap.get('containers') or {})})")
+            raise ContainerError(f"no container for {ref!r} (containers: {', '.join(self.snap.get('containers') or {})})")
         t0 = time.time()
-        lines = self.docker.logs(ct, tail=max(10, min(int(tail or 200), 5000)), since=since)
+        lines = self.cli.logs(ct, tail=max(10, min(int(tail or 200), 5000)), since=since)
         if grep:
             try:
                 rx = re.compile(grep, re.I)
@@ -1883,10 +1918,10 @@ class Ops:
                 rx = re.compile(re.escape(grep), re.I)
             lines = [ln for ln in lines if rx.search(ln)]
         res = {"kind": "logs", "lines": lines, "target": ct, "grep": grep, "ms": round((time.time() - t0) * 1000, 1)}
-        self.mem.audit(who=by, c=n, op="logs", target=ct, text=f"{self.docker.name} logs {ct} --tail {tail}" +
+        self.mem.audit(who=by, c=n, op="logs", target=ct, text=f"{self.cli.name} logs {ct} --tail {tail}" +
                        (f" --since {since}" if since else "") + (f" | grep {grep}" if grep else ""), level="read",
                        ok=True, rows=len(lines))
-        return self.agent.keep(n, res, "docker", f"{self.docker.name} logs --tail {tail} {ct}" +
+        return self.agent.keep(n, res, ACTION, f"{self.cli.name} logs --tail {tail} {ct}" +
                                (f" | grep {grep}" if grep else ""),
                                f"logs {ct}", by)
 
@@ -1914,8 +1949,8 @@ class Ops:
                                                          "text", "num"], rows, 1000, 0.0)
         incs = self.mem.incidents(("open", "investigating", "mitigated"))
         note = f"monitor {when(snap.get('ts'))}" if snap.get("ts") else "the monitor has not run yet"
-        if not (snap.get("docker") or {}).get("ok", self.docker.ok):
-            note += f" · {self.docker.name}: {self.docker.error or 'not available'}"
+        if not (snap.get("cli") or {}).get("ok", self.cli.ok):
+            note += f" · {self.cli.name}: {self.cli.error or 'not available'}"
         if incs:
             note += " · incidents: " + "; ".join(f"i{x['id']} sev{x['sev']} {x['status']} {clip(x['title'], 60)}"
                                                 for x in incs[:5])
@@ -1925,7 +1960,7 @@ class Ops:
     def status(self, n: Optional[int], by: str = "dbxa") -> dict:
         if not self.snap.get("ts"):
             self.tick()
-        return self.agent.keep(n, self.status_rows(), "docker", "status", "status", by)
+        return self.agent.keep(n, self.status_rows(), ACTION, "status", "status", by)
 
     def backup(self, n: Optional[int], conn: str, by: str = "dbxa", verify_it: bool = True, cancel=None) -> dict:
         agent, mem = self.agent, self.mem
@@ -1933,9 +1968,9 @@ class Ops:
             ct, cn = self.target_of(conn)
             conn = cn or conn
         if conn not in agent.conns:
-            raise DockerError(f"no connection {conn!r} (connections: {', '.join(agent.conns)})")
+            raise ContainerError(f"no connection {conn!r} (connections: {', '.join(agent.conns)})")
         if conn in self.busy_backup:
-            raise DockerError(f"a backup of {conn} is running")
+            raise ContainerError(f"a backup of {conn} is running")
         self.busy_backup.add(conn)
         try:
             cfg = agent.conns[conn]
@@ -1950,7 +1985,7 @@ class Ops:
             t0 = time.time()
             self.say(f"   ⛃ backing up {conn} ({engine}{' in ' + ct if ct else ''}) …", "dim", n)
             try:
-                out = backup(self.docker, conn, cfg, engine, ct, adp, dest,
+                out = backup(self.cli, conn, cfg, engine, ct, adp, dest,
                              timeout=float(getattr(self.args, "backup_timeout", 3600) or 3600), cancel=cancel)
             except Exception as e:  # noqa: BLE001
                 rec = mem.add_backup({"conn": conn, "engine": engine, "container": ct, "ok": False,
@@ -1958,11 +1993,11 @@ class Ops:
                                       "c": n})
                 mem.audit(who=by, c=n, op="backup", target=conn, text=f"backup {conn}", level="read", ok=False,
                           error=line1(e, 300))
-                raise DockerError(f"backup b{rec['id']} of {conn} failed: {line1(e, 300)}")
+                raise ContainerError(f"backup b{rec['id']} of {conn} failed: {line1(e, 300)}")
             out.update(conn=conn, engine=engine, container=ct, ok=True, bytes=size_of(out["path"]),
                        sha256=sha256(out["path"]), ms=round((time.time() - t0) * 1000, 1), by=by, c=n)
             if verify_it:
-                out["verify"] = verify(self.docker, out, cfg, engine, ct)
+                out["verify"] = verify(self.cli, out, cfg, engine, ct)
             rec = mem.add_backup(out)
             mem.audit(who=by, c=n, op="backup", target=conn, text=f"backup {conn}: {out['method']} → "
                       f"{rd.home_path(out['path'])}", level="read", ok=True, ms=out["ms"])
@@ -2017,9 +2052,9 @@ class Ops:
         agent, mem = self.agent, self.mem
         b = mem.backup(ref)
         if not b or not b.get("ok"):
-            raise DockerError(f"no usable backup {ref!r} (===bk lists them)")
+            raise ContainerError(f"no usable backup {ref!r} (===bk lists them)")
         if b.get("removed") or not os.path.exists(b["path"]):
-            raise DockerError(f"b{b['id']}: the file is gone ({rd.home_path(b['path'])})")
+            raise ContainerError(f"b{b['id']}: the file is gone ({rd.home_path(b['path'])})")
         conn = b["conn"]
         cfg = agent.conns.get(conn) or {}
         engine = b.get("engine") or db.engine_of(cfg)
@@ -2027,7 +2062,7 @@ class Ops:
         ct = self.container_of_conn(conn) or b.get("container") or ""
         plan = restore_plan(b, cfg, engine, ct, "same" if target == "same" else "new")
         text = f"restore b{b['id']} ({rd.home_path(b['path'])}): {plan['text']}"
-        if not agent.allowed("docker", plan["level"], "restore", text, n, "restore", cancel,
+        if not agent.allowed(ACTION, plan["level"], "restore", text, n, "restore", cancel,
                              fp=f"restore {conn} {target}"):
             mem.audit(who=by, c=n, op="restore", target=conn, text=text, level=plan["level"], approval="denied",
                       ok=False)
@@ -2050,14 +2085,14 @@ class Ops:
                     self.expected[ct] = time.time() + 300
                 for k, step in enumerate(plan["steps"]):
                     if k == plan["feed"]:
-                        rc, out = self.docker.feed(step, b["path"], 3600)
+                        rc, out = self.cli.feed(step, b["path"], 3600)
                     else:
-                        rc, o1, e1 = self.docker._run(step, timeout=600)
+                        rc, o1, e1 = self.cli._run(step, timeout=600)
                         out = o1 + e1
                     errs = [ln for ln in out.splitlines() if re.search(r"error|fatal", ln, re.I)]
                     if rc not in (0,) and not (engine == "postgres" and k == plan["feed"] and rc == 1 and
                                                len(errs) <= 3):
-                        raise DockerError(f"step {k + 1} ({step[0]} {step[-1] if len(step) > 1 else ''}): "
+                        raise ContainerError(f"step {k + 1} ({step[0]} {step[-1] if len(step) > 1 else ''}): "
                                           f"{line1(out, 300) or 'exit ' + str(rc)}")
                     if errs:
                         detail += f" ({len(errs)} warnings: {clip(errs[0], 160)})"
@@ -2079,13 +2114,13 @@ class Ops:
         name = str(spec.get("name") or "").strip()
         port = int(spec.get("port") or 0)
         if not port:
-            raise DockerError("provision needs a host port (\"port\")")
+            raise ContainerError("provision needs a host port (\"port\")")
         if name in agent.conns:
-            raise DockerError(f"there is a connection {name} already")
+            raise ContainerError(f"there is a connection {name} already")
         plan = provision_plan(engine, name, port, str(spec.get("version") or ""), str(spec.get("memory") or ""))
-        res = self.run_docker(n, plan["args"], by, approve=True, cancel=cancel, what=f"provision {engine}")
+        res = self.run_container(n, plan["args"], by, approve=True, cancel=cancel, what=f"provision {engine}")
         if res.get("kind") == "error":
-            raise DockerError(res.get("error"))
+            raise ContainerError(res.get("error"))
         self.say(f"   ⛁ {name}: waiting for {plan['engine']} to answer …", "dim", n)
         t0 = time.time()
         ok, err = False, ""
@@ -2105,11 +2140,11 @@ class Ops:
             self.mem.fact(f"provisioned {plan['image']} as container {name} on 127.0.0.1:{port} (connection {name}, "
                           f"volume dbxa-{name}-data)", "change", n=n, conn=name)
         after = ""
-        rs = self.docker.facts.get("restart_service")
-        if self.docker.name == "podman" and rs and rs != "enabled":
+        rs = self.cli.facts.get("restart_service")
+        if self.cli.name == "podman" and rs and rs != "enabled":
             after = (f" · podman: --restart covers its exits; after a reboot it comes back only with systemctl "
-                     f"{'--user ' if self.docker.facts.get('rootless') else ''}enable podman-restart.service")
-            if self.docker.facts.get("linger") == "no":
+                     f"{'--user ' if self.cli.facts.get('rootless') else ''}enable podman-restart.service")
+            if self.cli.facts.get("linger") == "no":
                 after += " and loginctl enable-linger (rootless, linger off: it stops at logout)"
         return (f"container {name} ({plan['image']}) on 127.0.0.1:{port}, connection {name} added"
                 + ("" if ok else f" — not answering yet: {err}") + after)

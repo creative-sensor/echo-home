@@ -20,13 +20,14 @@
 " DATA shows ⇩ the file under the rows; the card lists the context's files; the graph keeps each one (:DbxaExport,
 " EXPORTED from the context), so recall and the neighbour contexts find it later.
 " The machine: dbxa is also the maintainer of the databases running in local containers: docker, or podman when
-" the machine has no docker (--docker auto; rootless or rootful, or a podman machine on macOS; it knows podman's
+" the machine has no docker (--engine auto; rootless or rootful, or a podman machine on macOS; it knows podman's
 " pods, kube, quadlet / systemd units, linger and podman-restart.service, and runs health checks podman's timer
 " does not). Its monitor (--monitor, every 30 s) looks at their state, health, cpu/mem, connection pings, error lines
 " in their logs and the engine's events; what breaks (a container down, unhealthy, OOM, out of disk, corruption, too many connections, auth failures)
 " becomes an INCIDENT (open → investigating → mitigated → resolved) with its own context, the evidence already in DATA,
 " and the incidents like it from before (SEEN BEFORE). A resolved incident keeps its cause, fix and lesson: the lesson
-" is a fact (LEARNED) the next one starts from. dbxa runs docker / podman itself (===dk, the LLM's docker action: reads at once,
+" is a fact (LEARNED) the next one starts from. dbxa runs containers itself (===ct, the LLM's container action, through
+" docker or podman: reads at once,
 " writes asked y / n / a, rm / prune / volume rm asked every time), backs up (pg_dump -Fc, mongodump, redis RDB, sqlite
 " backup API, duckdb EXPORT DATABASE (parquet), clickhouse DDL + Native per table, memgraph DUMP DATABASE: a sha256
 " and a check that it reads back), restores into a new database by default, and starts new database containers
@@ -62,7 +63,7 @@ let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
 "let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '-y']                " writes without asking (not destructive ones)
 "let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-memgraph']     " the journal only
 "let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-export']       " big results: the first rows only
-"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--docker', 'podman']  " podman even when docker is there (auto: docker, else podman)
+"let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--engine', 'podman']  " podman even when docker is there (auto: docker, else podman)
 "let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--export-dir', '~/exports']  " files there (c<n>/…)
 "let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--export-max-bytes', '4G']   " an export's size cap (1G)
 "let g:dbxa_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--keep-bytes', '4M'] " bytes of rows a result keeps (1M)
@@ -141,7 +142,7 @@ map dbxaq : DbxaQuit<CR>
 "  AUDIT (the latest writes and failures). <CR>: a container → pinned to the context · an incident → its context ·
 "  a backup → its file · L logs · K inspect · B back up · r look again now · q / O close. DBXA's header
 "  shows ⚠ N incidents and ✘ N down. In SCHEMA: P profiles the object's data · B backs up · L the container's logs.
-"- The machine in DBXA: ===ps status · ===dk <docker / podman args> · ===lg <container|conn> [tail] [grep] · ===mon on|off|<s>
+"- The machine in DBXA: ===ps status · ===ct <container args> (docker or podman; ===dk too) · ===lg <container|conn> [tail] [grep] · ===mon on|off|<s>
 "  · ===bk [conn] back up (no conn: the list) · ===rs <bN> [new|same] restore · ===pv <engine> <name> <port> a new
 "  database container · ===in incidents (===in <i> its context, ===in open <text>) · ===ir <i> cause | fix | lesson
 "  resolve · ===pf <object> profile · ===au [words] audit · ===hi [words] this context's archived requests · ===mg
