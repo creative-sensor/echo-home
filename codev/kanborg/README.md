@@ -15,6 +15,7 @@
 - [datum/2026/WIP/MDOS-22.md](datum/2026/WIP/MDOS-22.md)   ```# lang runtime : lua```
 - [datum/2026/WIP/VIM-31.md](datum/2026/WIP/VIM-31.md)   ```# vimpage : vllm```
 - [datum/2026/WIP/VIM-51.md](datum/2026/WIP/VIM-51.md)   ```# vimpage_sgtr: singletron upgrade```
+- [datum/2026/WIP/VIM-54.md](datum/2026/WIP/VIM-54.md)   ```# vimpage_gcat: git operator```
 
 ### 2 ON HOLD
 
@@ -52,6 +53,7 @@
 - [datum/2026/TODO/GGPU-2.md](datum/2026/TODO/GGPU-2.md)   ```# Intel : XeSS```
 - [datum/2026/TODO/GGPU-7.md](datum/2026/TODO/GGPU-7.md)   ```# ISSUE :```
 - [datum/2026/TODO/KBG-11.md](datum/2026/TODO/KBG-11.md)   ```# TUI upgrade```
+- [datum/2026/TODO/KBG-12.md](datum/2026/TODO/KBG-12.md)   ```# knbg: context chaining```
 - [datum/2026/TODO/KBG-3.md](datum/2026/TODO/KBG-3.md)   ```# ISSUE : apply yson to PROJECT.md```
 - [datum/2026/TODO/KITE-24.md](datum/2026/TODO/KITE-24.md)   ```# AttentionFlash: HF```
 - [datum/2026/TODO/KITE-27.md](datum/2026/TODO/KITE-27.md)   ```# langchain : agent development```
@@ -77,6 +79,7 @@
 - [datum/2026/TODO/VIM-30.md](datum/2026/TODO/VIM-30.md)   ```# lmsh : console page```
 - [datum/2026/TODO/VIM-32.md](datum/2026/TODO/VIM-32.md)   ```# lmsh : instant promptia```
 - [datum/2026/TODO/VIM-48.md](datum/2026/TODO/VIM-48.md)   ```# fgxp: revise TUI```
+- [datum/2026/TODO/VIM-53.md](datum/2026/TODO/VIM-53.md)   ```# vimpage_kuka: kubernetes operator```
 
 ### 4 DONE
 
