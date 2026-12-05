@@ -773,8 +773,9 @@ def qualify(image: str) -> str:
     return ("docker.io/" if "/" in image else "docker.io/library/") + image
 
 
-def prepare(args: List[str], podman: bool = False) -> List[str]:
-    """A command made safe to run without a terminal: structured output, no following, no TTY, run detached.
+def prepare(args: List[str], podman: bool = False, export: bool = False) -> List[str]:
+    """A command made safe to run without a terminal: structured output, no following, no TTY, run detached
+    (export: the whole log, no --tail 300).
     podman: images with their registry, logs -n N → --tail N (podman's -n is --names); service / unshare / an
     interactive machine ssh / secrets shown are refused."""
     sub = args[0]
@@ -808,11 +809,23 @@ def prepare(args: List[str], podman: bool = False) -> List[str]:
     if sub == "logs" or (sub in ("container", "compose", "pod") and len(a) > 1 and a[1] == "logs"):
         if any(x in ("-f", "--follow") for x in a):
             raise ContainerError("logs -f follows forever: use --tail / --since")
-        if not any(x in ("--tail", "--since") or (x == "-n" and not podman) or x.startswith(("--tail=", "--since="))
-                   for x in a):
+        if not export and not any(x in ("--tail", "--since") or (x == "-n" and not podman) or
+                                  x.startswith(("--tail=", "--since=")) for x in a):
             a.insert(len(a) - 1, "--tail")
             a.insert(len(a) - 1, "300")
     if sub == "events" or (sub == "system" and len(a) > 1 and a[1] == "events"):
+        if not export:     # a display run never streams: an --until in the future is now (an export streams to it)
+            for i, x in enumerate(a):
+                v, j = (a[i + 1], i + 1) if x == "--until" and i + 1 < len(a) else \
+                    (x.split("=", 1)[1], -1) if x.startswith("--until=") else ("", None)
+                if j is None:
+                    continue
+                t = float(v) if re.fullmatch(r"\d+(\.\d+)?", v) else iso_epoch(v)
+                if t and t > time.time():
+                    if j < 0:
+                        a[i] = f"--until={int(time.time())}"
+                    else:
+                        a[j] = str(int(time.time()))
         if not any(x.startswith("--until") for x in a):
             a += ["--until", str(int(time.time()))]
         if not any(x.startswith("--since") for x in a):
@@ -880,21 +893,322 @@ def shape(args: List[str], rc: int, out: str, err: str, ms: float) -> dict:
                 "ExposedPorts", "Created", "History", "Digest", "Digests", "Arch", "Os", "Containers")]
             res = db.rows_result(keys, [], [[cell(k, r.get(k)) for k in keys] for r in recs], 5000, ms)
             return res
-    if sub == "logs" or (sub in ("container", "compose") and sub2 == "logs"):
-        return {"kind": "logs", "lines": (out.splitlines())[-3000:], "target": args[-1], "ms": round(ms, 1)}
+    if sub == "logs" or (sub in ("container", "compose", "pod") and sub2 == "logs"):
+        all_lines = out.splitlines()
+        res = {"kind": "logs", "lines": all_lines[-KEEP_LINES:], "target": args[-1], "ms": round(ms, 1)}
+        if len(all_lines) > KEEP_LINES:
+            res.update(truncated=True, note=f"kept the last {KEEP_LINES} of {len(all_lines)} lines")
+        return res
     if sub == "inspect" or sub2 == "inspect":
         try:
             docs = json.loads(out)
             if isinstance(docs, list):
-                for d in docs:
-                    env = ((d.get("Config") or {}).get("Env")) if isinstance(d, dict) else None
-                    if env:
-                        d["Config"]["Env"] = [mask_cmd(e) for e in env]
-                return {"kind": "docs", "rows": docs, "ms": round(ms, 1), "view": "doc"}
+                return {"kind": "docs", "rows": [mask_doc(d) if isinstance(d, dict) else d for d in docs],
+                        "ms": round(ms, 1), "view": "doc"}
         except ValueError:
             pass
     text = out.strip() or err.strip() or "done"
-    return db.text_result(text[:20000], ms)
+    res = db.text_result(text[:KEEP_CHARS], ms)
+    if len(text) > KEEP_CHARS:
+        res.update(truncated=True, note=f"kept the first {KEEP_CHARS} of {len(text)} characters")
+    return res
+
+
+# ---------------------------------------------------------------- a command's output to a file (raw or records)
+KEEP_LINES, KEEP_CHARS = 3000, 20000     # what a result keeps of a command's output (more: exported by itself)
+CMD_FORMATS = ("raw", "csv", "jsonl")
+CMD_KEYS = ("Cmd", "Entrypoint", "Args", "CreateCommand", "Command")   # command lines: their secrets masked
+LOG_TS_Z = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) ?(.*)$", re.S)
+
+
+def mask_value(key: str, v):
+    """Env values and command lines with their secrets hidden (PASSWORD=…, --requirepass …, URL passwords)."""
+    if key == "Env" and isinstance(v, list):
+        return [mask_cmd(str(e)) for e in v]
+    if key in CMD_KEYS:
+        if isinstance(v, list) and all(isinstance(x, str) for x in v):
+            j = shlex.join(v)
+            m = mask_cmd(j)
+            if m == j:
+                return v
+            try:
+                return shlex.split(m)
+            except ValueError:
+                return [m]
+        if isinstance(v, str):
+            return mask_cmd(v)
+    return v
+
+
+def mask_doc(d):
+    """An inspect document (or a listing's record) with the secrets of every Env and command line masked."""
+    if isinstance(d, dict):
+        return {k: mask_doc(mask_value(k, v)) if isinstance(v, (dict, list)) and k not in ("Env",) + CMD_KEYS
+                else mask_value(k, v) for k, v in d.items()}
+    if isinstance(d, list):
+        return [mask_doc(x) for x in d]
+    return d
+
+
+def out_kind(args: List[str]) -> str:
+    """What a prepared command prints: logs · events · docs (inspect's JSON) · rows (JSON lines) · text."""
+    sub = args[0]
+    sub2 = args[1] if len(args) > 1 else ""
+    fmt = next((args[i + 1] for i, x in enumerate(args[:-1]) if x == "--format"), "") or \
+        next((x.split("=", 1)[1] for x in args if x.startswith("--format=")), "")
+    if sub == "logs" or (sub in ("container", "compose", "pod") and sub2 == "logs"):
+        return "logs"
+    if sub == "events" or (sub == "system" and sub2 == "events"):
+        return "events"
+    if sub == "inspect" or sub2 == "inspect":
+        return "text" if fmt and "json" not in fmt else "docs"
+    return "rows" if "json" in fmt else "text"
+
+
+def default_format(kind: str) -> str:
+    """raw for what is read as text (logs, plain output), records for what has fields."""
+    return {"rows": "csv", "events": "csv", "docs": "jsonl"}.get(kind, "raw")
+
+
+def export_ext(kind: str, fmt: str) -> str:
+    return {"logs": "log", "docs": "json"}.get(kind, "txt") if fmt == "raw" else fmt
+
+
+def event_record(ev: dict) -> dict:
+    attrs = (ev.get("Actor") or {}).get("Attributes") or {}
+    t = ev.get("time")
+    return {"time": utc_iso(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(t)))) if isinstance(t, (int, float))
+            else utc_iso(t), "type": ev.get("Type") or "", "action": ev.get("Action") or ev.get("status") or "",
+            "name": attrs.get("name") or "", "id": str(ev.get("id") or (ev.get("Actor") or {}).get("ID") or "")[:12],
+            "image": ev.get("from") or attrs.get("image") or "", "exit_code": attrs.get("exitCode") or ""}
+
+
+def doc_record(d: dict) -> dict:
+    """One inspect document as a flat record (csv): a container's fields, else the top-level values."""
+    if isinstance(d.get("State"), dict) and isinstance(d.get("Config"), dict):
+        c = container_of(d)
+        return {"name": c["name"], "id": c["id"], "image": c["image"], "engine": c["engine"], "state": c["state"],
+                "health": c["health"], "exit_code": c["exit_code"], "oom": c["oom"], "started": c["started"],
+                "finished": c["finished"], "created": c["created"], "restarts": c["restarts"],
+                "restart_policy": c["restart_policy"], "mem_limit": c["mem_limit"], "ports": ports_text(c),
+                "volumes": ", ".join(vol_name(m) + ":" + m["dest"] for m in c["mounts"]),
+                "compose": c["compose"], "unit": c["unit"]}
+    d = mask_doc(d)
+    return {k: (json.dumps(v, ensure_ascii=False, default=str) if isinstance(v, (dict, list)) else v) for k, v in d.items()}
+
+
+class CmdRecords:
+    """A command's output as csv / jsonl records, line by line: rows (JSON lines; secrets of command lines masked),
+    logs (ts in UTC, level, line), events (docker's shape), docs (inspect: the whole JSON, then a record each),
+    text (a table when the first line is a header like docker's / ps', else a record per line)."""
+
+    def __init__(self, sink, kind: str, fmt: str, podman: bool = False, grep=None):
+        self.sink, self.kind, self.fmt, self.podman, self.grep = sink, kind, fmt, podman, grep
+        self.cols: Optional[List[str]] = None
+        self.buf: List[str] = []
+        self.header: Optional[List[str]] = None
+        self.wide = False
+
+    def emit(self, rec: dict):
+        if self.fmt == "jsonl":
+            self.sink.doc(rec)
+            return
+        if self.cols is None:
+            self.cols = [str(k) for k in rec]
+            self.sink.columns(self.cols)
+        self.sink.row(self.cols, [cell(k, rec.get(k)) for k in self.cols])
+
+    def line(self, ln: str):
+        if self.kind == "docs":
+            self.buf.append(ln)
+            return
+        if self.kind == "logs" and self.podman:
+            ln = log_utc(ln)
+        if self.grep is not None and not self.grep.search(ln):
+            return
+        if self.fmt == "raw":
+            self.sink.line(ln)
+        elif self.kind == "logs":
+            m = LOG_TS_Z.match(ln)
+            self.emit({"ts": m.group(1) if m else "", "level": log_level(ln) or "", "line": m.group(2) if m else ln})
+        elif self.kind in ("rows", "events"):
+            try:
+                rec = json.loads(ln)
+            except ValueError:
+                return
+            if isinstance(rec, dict):
+                self.emit(event_record(rec if "Actor" in rec else podman_event(rec)) if self.kind == "events"
+                          else mask_doc(rec))
+        elif ln.strip():
+            if self.header is None:
+                h = ln.strip()
+                if len(h.split()) >= 2 and re.fullmatch(r"[A-Z%#][A-Z0-9%#_ ./()-]*", h):
+                    self.wide = bool(re.search(r"\S\s{2,}\S", h))
+                    self.header = re.split(r"\s{2,}", h) if self.wide else h.split()
+                    return
+                self.header = []
+            if self.header:
+                k = len(self.header)
+                parts = re.split(r"\s{2,}", ln.strip()) if self.wide else ln.split(None, k - 1)
+                parts = (parts[:k - 1] + [" ".join(parts[k - 1:])]) if len(parts) > k else parts + [""] * (k - len(parts))
+                self.emit(dict(zip(self.header, parts)))
+            else:
+                self.emit({"line": ln})
+
+    def end(self):
+        if self.kind != "docs":
+            return
+        text = "\n".join(self.buf)
+        try:
+            docs = json.loads(text or "[]")
+        except ValueError:
+            for ln in self.buf:
+                self.sink.line(ln) if self.fmt == "raw" else self.emit({"line": ln})
+            return
+        docs = docs if isinstance(docs, list) else [docs]
+        if self.fmt == "raw":
+            self.sink.raw((json.dumps([mask_doc(d) for d in docs], indent=4, ensure_ascii=False) + "\n").encode())
+            return
+        for d in docs:
+            if isinstance(d, dict):
+                self.emit(doc_record(d) if self.fmt == "csv" else mask_doc(d))
+
+
+SLUG_SKIP = {"--tail", "-n", "--since", "--until", "--format", "--filter", "-f", "--type", "--time", "-t"}
+
+
+def slug_of(args: List[str]) -> str:
+    """A file name's words: the subcommand and its targets, not its options (nor their values)."""
+    words, skip = [], False
+    for i, x in enumerate(args):
+        if skip:
+            skip = False
+        elif x.startswith("-"):
+            # -t is logs' --timestamps (no value) but stop's --time: a value only when it is a number
+            skip = "=" not in x and x in SLUG_SKIP and (x != "-t" or args[i + 1:i + 2] != [] and
+                                                        args[i + 1].isdigit())
+        else:
+            words.append(x)
+    words = words[:5]
+    return re.sub(r"[^\w.-]+", "-", "-".join(words))[:40].strip("-_") or "output"
+
+
+def export_args(cli: "ContainerCLI", cmd, fmt: str) -> Tuple[List[str], str]:
+    """(the args an export runs, what they print): a read only; the whole log; logs with times and events as JSON
+    when the export is records."""
+    podman = cli.name == "podman"
+    args = prepare(cli_args(cmd), podman=podman, export=True)
+    level, why = classify(args)
+    if level != "read":
+        raise ContainerError(f"only a read command's output is exported ({why or level}): run it, then export")
+    kind = out_kind(args)
+    if fmt != "raw":
+        if kind == "logs" and not any(x in ("-t", "--timestamps") for x in args):
+            k = args.index("logs")
+            args = args[:k + 1] + ["-t"] + args[k + 1:]
+        if kind == "events" and not any(x == "--format" or x.startswith("--format=") for x in args):
+            args = args + ["--format", "{{json .}}"]
+    return args, kind
+
+
+def export_cmd(cli: "ContainerCLI", args: List[str], kind: str, path: str, fmt: str, max_rows: int = 0,
+               max_bytes: int = 0, timeout: float = 600, cancel=None, grep: str = "") -> dict:
+    """A read command's whole output streamed to path: raw (as printed; inspect with its secrets masked) or csv /
+    jsonl records. A limit, the timeout or the user stop it: what was written is kept, marked partial."""
+    if not cli.exe:
+        raise ContainerError(cli.error)
+    rx = None
+    if grep:
+        try:
+            rx = re.compile(grep, re.I)
+        except re.error:
+            rx = re.compile(re.escape(grep), re.I)
+    merge = kind == "logs"      # a log's stderr is the log too
+
+    def write(sink):
+        p = subprocess.Popen([cli.exe] + [str(a) for a in args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT if merge else subprocess.PIPE)
+        err: List[bytes] = []
+        if not merge:
+            threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True).start()
+        why: List[str] = []
+        t_end = time.time() + timeout
+
+        def watch():
+            while p.poll() is None:
+                if cancel is not None and cancel.is_set():
+                    why.append("stopped by the user")
+                elif time.time() > t_end:
+                    why.append(f"no end in {timeout:.0f} s")
+                if why:
+                    p.kill()
+                    return
+                time.sleep(0.2)
+        threading.Thread(target=watch, daemon=True).start()
+        recs = CmdRecords(sink, kind, fmt, cli.name == "podman", rx)
+        try:
+            if fmt == "raw" and kind != "docs" and rx is None and not (kind == "logs" and cli.name == "podman"):
+                while True:
+                    chunk = p.stdout.read1(1 << 16)
+                    if not chunk:
+                        break
+                    sink.raw(chunk)
+            else:
+                for b in p.stdout:
+                    recs.line(b.decode("utf-8", "replace").rstrip("\r\n"))
+                recs.end()
+        finally:
+            if p.poll() is None:
+                p.kill()
+        rc = p.wait(30)
+        if why:
+            sink.stopped = why[0]
+            raise db.ExportStop(why[0])
+        if rc != 0 and not sink.bytes:
+            text = (err[0] if err else b"").decode("utf-8", "replace").strip()
+            raise ContainerError(line1(text, 400) or f"exit {rc}")
+    return db.export_run(db.Sink(path, fmt, max_rows, max_bytes, cancel), write)
+
+
+def export_kept(r: dict, path: str, fmt: str, max_rows: int = 0, max_bytes: int = 0, cancel=None) -> dict:
+    """A kept result written as it is (a status table, evidence, what a command printed): no command to run again."""
+    def write(sink):
+        kind = r.get("kind")
+        if kind == "rows":
+            cols = [c.get("name") for c in r.get("columns") or []]
+            recs = CmdRecords(sink, "rows", fmt)
+            if fmt == "raw":
+                sink.line("\t".join(str(c) for c in cols))
+            for row in r.get("rows") or []:
+                rec = dict(zip(cols, row))
+                sink.line("\t".join("" if v is None else str(v) for v in row)) if fmt == "raw" else recs.emit(rec)
+        elif kind == "docs":
+            recs = CmdRecords(sink, "docs", fmt)
+            recs.buf = [json.dumps(r.get("rows") or [], ensure_ascii=False, default=str)]
+            recs.end()
+        elif kind == "logs":
+            recs = CmdRecords(sink, "logs", fmt)
+            for ln in r.get("lines") or []:
+                recs.line(ln)
+        else:
+            recs = CmdRecords(sink, "text", fmt)
+            for ln in str(r.get("text") or r.get("error") or "").splitlines():
+                recs.line(ln)
+    return db.export_run(db.Sink(path, fmt, max_rows, max_bytes, cancel), write)
+
+
+def export_text(out: str, kind: str, path: str, fmt: str, podman: bool = False, max_rows: int = 0,
+                max_bytes: int = 0, cancel=None) -> dict:
+    """What a command printed (already in memory: a result bigger than DATA keeps) to path."""
+    def write(sink):
+        if fmt == "raw" and kind != "docs" and not (kind == "logs" and podman):
+            sink.raw(out.encode("utf-8"))
+            return
+        recs = CmdRecords(sink, kind, fmt, podman)
+        for ln in out.splitlines():
+            recs.line(ln)
+        recs.end()
+    return db.export_run(db.Sink(path, fmt, max_rows, max_bytes, cancel), write)
 
 
 # ---------------------------------------------------------------- logs: levels and rules
@@ -1861,9 +2175,14 @@ class Ops:
 
     # ----- the agent's actions
     def run_container(self, n: Optional[int], cmd, by: str, approve: bool = True, cancel: bool = True,
-                   what: str = "") -> dict:
-        args = prepare(cli_args(cmd), podman=self.cli.name == "podman")
+                   what: str = "", export: str = "", wait: bool = False) -> dict:
+        """A container command; its result in DATA. export "auto" / "raw" / "csv" / "jsonl": its whole output to a file
+        too (run again, streamed); without it, an output bigger than the result keeps goes to a file by itself."""
+        typed = cli_args(cmd)
+        args = prepare(typed, podman=self.cli.name == "podman")
         level, why = classify(args)
+        if export and level != "read":
+            raise ContainerError(f"only a read command's output is exported ({why or level}): run it, then export")
         text = mask_cmd(f"{self.cli.name} " + shlex.join(args))
         if approve or level == "danger":
             if not self.agent.allowed(ACTION, level, why, text, n, what or ACTION, cancel, fp=fingerprint(args)):
@@ -1886,6 +2205,7 @@ class Ops:
         if self.cli.name == "podman" and rc == 0 and is_logs:
             out = "\n".join(log_utc(ln) for ln in out.splitlines())   # podman's local times → UTC, as docker's
         res = shape(args, rc, out, err, ms)
+        res["cmd"] = mask_cmd(shlex.join(typed))    # what X runs again for the whole output
         self.mem.audit(who=by, c=n, op=ACTION, target=self.target_in(args), text=text, level=level,
                        approval=self.agent.approval(), ok=rc == 0, ms=round(ms, 1),
                        error="" if rc == 0 else line1(err or out, 300))
@@ -1893,7 +2213,41 @@ class Ops:
         res = self.agent.keep(n, res, ACTION, text, what or f"{self.cli.name} {sub}", by)
         if level != "read":
             self.wake.set()
+        elif rc == 0 and n and (export or (res.get("truncated") and not getattr(self.args, "no_export", False))):
+            fmt = "" if export in ("", "auto") else export
+            if export:
+                src = self.export_src(typed, fmt=fmt)
+            else:   # already printed whole: written from memory, not run again
+                kind = out_kind(args)
+                src = {"text": out, "kind": kind, "podman": self.cli.name == "podman", "slug": slug_of(typed),
+                       "fp": fingerprint(args)}
+            x = self.agent.start_export(n, res, ACTION, src.get("q") or text, fmt, wait=wait, src=src)
+            if x:
+                res = dict(res, export=x)
         return res
+
+    def export_src(self, cmd, grep: str = "", fmt: str = "") -> dict:
+        """What an export of a command runs: its args (the whole output), what they print, the file's name."""
+        typed = cli_args(cmd)
+        _, kind = export_args(self.cli, typed, "raw")
+        args, kind = export_args(self.cli, typed, fmt or default_format(kind))
+        return {"args": args, "kind": kind, "grep": grep, "slug": slug_of(typed), "fp": fingerprint(args),
+                "cmd": mask_cmd(shlex.join(typed)), "q": mask_cmd(f"{self.cli.name} " + shlex.join(args))}
+
+    def export_out(self, src: dict, path: str, fmt: str, max_rows: int = 0, max_bytes: int = 0,
+                   timeout: float = 600, cancel=None) -> dict:
+        """Run an export job of Agent.start_export: a command again (streamed), its output in memory, or a kept result."""
+        if src.get("result") is not None:
+            return export_kept(src["result"], path, fmt, max_rows, max_bytes, cancel)
+        if src.get("text") is not None:
+            return export_text(src["text"], src.get("kind") or "text", path, fmt, bool(src.get("podman")), max_rows,
+                               max_bytes, cancel)
+        info = export_cmd(self.cli, src["args"], src.get("kind") or "text", path, fmt, max_rows, max_bytes, timeout,
+                          cancel, src.get("grep") or "")
+        self.mem.audit(who="export", op=ACTION, text=f"{self.cli.name} {mask_cmd(shlex.join(src['args']))} → "
+                       f"{rd.home_path(path)}", level="read", ok=True, rows=info.get("rows"), ms=info.get("ms"),
+                       error="" if info.get("complete", True) else f"partial: {info.get('note') or ''}")
+        return info
 
     def target_in(self, args: List[str]) -> str:
         names = self.snap.get("containers") or {}
@@ -1921,6 +2275,7 @@ class Ops:
         self.mem.audit(who=by, c=n, op="logs", target=ct, text=f"{self.cli.name} logs {ct} --tail {tail}" +
                        (f" --since {since}" if since else "") + (f" | grep {grep}" if grep else ""), level="read",
                        ok=True, rows=len(lines))
+        res.update(cmd=f"logs -t {ct}", grep=grep)     # X: the whole log (grep kept)
         return self.agent.keep(n, res, ACTION, f"{self.cli.name} logs --tail {tail} {ct}" +
                                (f" | grep {grep}" if grep else ""),
                                f"logs {ct}", by)

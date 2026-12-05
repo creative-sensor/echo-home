@@ -61,7 +61,7 @@ HOW YOU WORK
 - Troubleshoot with evidence: stats and explain (analyze: real timings), then a hypothesis, then a check.
 - Optimize by measuring: bench with label "before", change (an index, a setting — the user approves it), bench again with label "after"; say how much faster. Only a change made in this request makes something "faster"; [FACTS] and [NEIGHBOURS] tell what was done before.
 - Keep what you learn: note (a fact about the data, schema or performance, with "about"), learn (a lesson). For a specific or repeated job, make_tool once, then tool.
-- A query keeps its first rows; when there are more, the whole result goes to a file by itself ([EXPORTS]). export writes a whole result when the user wants the data, not a look at it.
+- A query keeps its first rows; when there are more, the whole result goes to a file by itself ([EXPORTS]). export writes a whole result when the user wants the data, not a look at it; with "cmd" it writes a container command's whole output (a whole log, inspect, a listing).
 - You also run the databases on this machine (containers under docker or podman: [HOST] says which and how it is set up): status, logs, container (any command of the container CLI, docker or podman: reads run, writes ask the user), backup (verified), restore, provision. Troubleshoot an outage from evidence: status, logs, stats; fix (approved), check it is gone.
 - [INCIDENT]: the incident this context handles; [SEEN BEFORE]: what earlier ones taught. When it is fixed: incident op resolve with cause, fix and lesson.
 - profile an object to learn what its data looks like; what it finds is kept as data facts. [HISTORY] digests older requests; history searches them.
@@ -75,6 +75,7 @@ ACTIONS ("conn" defaults to the context's connection; each may take "why")
  {"action":"bench","q":"..","n":10,"label":"before"}           time a read n times: p50 / p95
  {"action":"change","q":"CREATE INDEX ..","why":".."}           a write or DDL: asks the user
  {"action":"export","q":"SELECT ..","format":"csv"}             a read's WHOLE result to a file (csv|jsonl)
+ {"action":"export","cmd":"logs pg1","format":"raw"}            a container command's WHOLE output to a file (raw: as printed | csv | jsonl: records)
  {"action":"tool","name":"..","args":{"table":".."}}            a tool from [TOOLS]
  {"action":"make_tool","name":"snake_name","description":"..","params":["table"],"steps":["SELECT .. {table} .."]}
  {"action":"note","text":"..","about":"public.orders"}
@@ -117,7 +118,8 @@ HELP = f"""dbxa {VERSION} — type a request: it becomes the context's goal (the
   ===c  [text]   continue the context (from its next step)  ·  ===x  stop after this turn
   !<query>       run a query yourself on the context's connection (!@conn <query> on another)
   ===e [analyze] <query>  explain  ·  ===b [n] <query>  bench  ·  ===st <topic> [object]  built-in stats
-  ===f [csv|jsonl] [@conn] <query>  the whole result to a file  ·  ===f  the context's files  ·  ===fx  stop exports
+  ===f [csv|jsonl] [@conn] <query>  the whole result to a file  ·  ===f [raw|csv|jsonl] @container <cmd>  a container
+                 command's whole output (raw: as printed)  ·  ===f  the context's files  ·  ===fx  stop exports
   ===u <conn>    the context's connection  ·  ===a <name> <url>  add a connection  ·  ===s [conn]  refresh the schema
   ===l  contexts  ·  ===g n  go to context n  ·  ===o <text>  rename the context  ·  ===t  tools  ·  ===r [words] recall
   ===n n  turns per request  ·  ===k  thinking on/off  ·  ===y  auto-approve writes on/off  ·  ===m  Memgraph sync
@@ -161,7 +163,8 @@ def parse_action(raw: str) -> Optional[dict]:
     kind = str(act.get("action") or act.get("action_type") or act.get("tool") and "tool" or "").strip().lower()
     kind = ALIASES.get(kind, kind)
     act["action"] = kind
-    if kind in ("query", "change", "explain", "bench", "export") and not act.get("q"):
+    if kind in ("query", "change", "explain", "bench", "export") and not act.get("q") and not (
+            kind == "export" and act.get("cmd")):     # export with "cmd": a container command's output
         act["q"] = act.get("query") or act.get("sql") or act.get("cypher") or act.get("command") or fenced(raw)
     if isinstance(act.get("q"), (dict, list)):
         act["q"] = json.dumps(act["q"], ensure_ascii=False)
@@ -1023,7 +1026,7 @@ class Memory:
         if k == "conn":
             return f"connection {p.get('name')} ({p.get('engine')} {p.get('version') or ''})"
         if k == "export":
-            return (f"export r{p.get('r')} of c{p.get('ctx')}: {p.get('rows')} rows {p.get('format')} "
+            return (f"export r{p.get('r')} of c{p.get('ctx')}: {p.get('rows')} {rd.export_unit(p.get('format'))} {p.get('format')} "
                     f"{rd.human_bytes(p.get('bytes'))}{'' if p.get('complete') else ' (partial)'} → "
                     f"{rd.home_path(p.get('path'))} · {clip(line1(p.get('fp')), max(40, width - 80))}")
         return g
@@ -2696,6 +2699,16 @@ class Agent:
             return self.make_tool(n, a)
         if kind in ("status", "logs", "container", "backup", "restore", "provision", "incident", "history", "audit"):
             return self.act_ops(n, kind, a, st)
+        if kind == "export" and a.get("cmd") and not a.get("q"):
+            fmt = str(a.get("format") or "").strip().lower()
+            if fmt and fmt not in ops.CMD_FORMATS:
+                return f"Error: format of a command's output: {' | '.join(ops.CMD_FORMATS)}"
+            try:
+                res = self.ops.run_container(n, str(a["cmd"]), "dbxa", export=fmt or "auto", wait=True)
+            except ops.ContainerError as e:
+                return f"Error: {e}"
+            st["results"].append(res["id"]) if res.get("id") else None
+            return rd.llm_text(res, 900, rows_max=5)
         conn = self.conn_for(n, a)
         adp = self.adapter(conn)
         self.connect(conn)
@@ -2730,7 +2743,7 @@ class Agent:
             return rd.llm_text(res, args.max_output - 200)
         if kind == "export":
             if not q:
-                return "Error: export needs \"q\" (a read)"
+                return "Error: export needs \"q\" (a read) or \"cmd\" (a container command)"
             if adp.classify(q)[0] != "read":
                 return "Error: export writes a read's result only"
             fmt = str(a.get("format") or "").strip().lower()
@@ -2896,7 +2909,7 @@ class Agent:
         return res
 
     # ----- exports
-    def export_path(self, n: int, rid: int, conn: str, q: str, fmt: str) -> str:
+    def export_path(self, n: int, rid: int, conn: str, q: str, fmt: str, ext: str = "") -> str:
         base = getattr(self.args, "export_dir", "") or ""
         d = os.path.join(os.path.expanduser(base), f"c{n}") if base else os.path.join(self.mem.cdir(n), "exports")
         words = [w for w in re.findall(r"[A-Za-z_][\w]*", str(q).lower()) if w not in (
@@ -2906,28 +2919,38 @@ class Agent:
             "else", "end", "public", "true", "false", "sort", "projection", "skip")]
         slug = re.sub(r"_+", "_", "-".join(dict.fromkeys(words))[:40]).strip("-_") or "result"
         safe = re.sub(r"[^\w.-]+", "_", conn)
-        return os.path.join(d, f"r{rid}-{safe}-{slug}.{fmt}")
+        return os.path.join(d, f"r{rid}-{safe}-{slug}.{ext or fmt}")
 
-    def start_export(self, n: int, res: dict, conn: str, q: str, fmt: str = "", wait: bool = False) -> Optional[dict]:
-        """Write result res's whole query to a file in a thread of its own; the result shows its progress."""
+    def start_export(self, n: int, res: dict, conn: str, q: str, fmt: str = "", wait: bool = False,
+                     src: Optional[dict] = None) -> Optional[dict]:
+        """Write result res's whole query to a file in a thread of its own; the result shows its progress.
+        conn = the container group (ops.ACTION): src says what to write (ops.Ops.export_src / export_out): a command
+        run again, its output in memory, or the kept result; raw (as printed) or csv / jsonl records."""
         rid = int(res.get("id") or 0)
         if not rid or not q:
             return None
         if rid in self.exports:
             return (self.mem.result(n, rid) or {}).get("export")
-        a = self.adapter(conn)
-        fmt = fmt or a.EXPORT
-        path = self.export_path(n, rid, conn, q, fmt)
+        if conn == ops.ACTION:
+            if not src:
+                return None
+            kind = src.get("kind") or ("rows" if (src.get("result") or {}).get("kind") == "rows" else "text")
+            fmt = fmt or ops.default_format(kind)
+            path = self.export_path(n, rid, conn, src.get("slug") or q, fmt, ops.export_ext(kind, fmt))
+        else:
+            a = self.adapter(conn)
+            fmt = fmt or a.EXPORT
+            path = self.export_path(n, rid, conn, q, fmt)
         x = {"state": "running", "path": path, "format": fmt, "started": utc_now()}
         self.mem.update_result(n, rid, lambda r: r.__setitem__("export", x))
         self.mem.exporting(rid, n, path)
         ev = threading.Event()
         job = {"n": n, "cancel": ev, "path": path, "why": "", "conn": conn}
-        job["thread"] = threading.Thread(target=self._export, args=(n, rid, conn, q, fmt, path, ev), daemon=True,
+        job["thread"] = threading.Thread(target=self._export, args=(n, rid, conn, q, fmt, path, ev, src), daemon=True,
                                          name=f"dbxa-export-r{rid}")
         self.exports[rid] = job
         self.on_update(n, rid)
-        self.say(f"   ⇩ r{rid}: the whole result → {rd.home_path(path)}", "dim", n)
+        self.say(f"   ⇩ r{rid}: the whole {'output' if conn == ops.ACTION else 'result'} → {rd.home_path(path)}", "dim", n)
         job["thread"].start()
         if not wait:
             return x
@@ -2938,24 +2961,30 @@ class Agent:
                 ev.set()
         return (self.mem.result(n, rid) or {}).get("export") or x
 
-    def _export(self, n: int, rid: int, conn: str, q: str, fmt: str, path: str, ev: threading.Event):
+    def _export(self, n: int, rid: int, conn: str, q: str, fmt: str, path: str, ev: threading.Event,
+                src: Optional[dict] = None):
         args = self.args
         try:
-            a = self.adapter(conn)
-            info = a.export(q, path, fmt, max_rows=int(getattr(args, "export_max_rows", 0) or 0),
-                            max_bytes=int(getattr(args, "export_max_bytes", 0) or 0),
-                            timeout=float(getattr(args, "export_timeout", 600) or 600), cancel=ev)
+            lim = dict(max_rows=int(getattr(args, "export_max_rows", 0) or 0),
+                       max_bytes=int(getattr(args, "export_max_bytes", 0) or 0),
+                       timeout=float(getattr(args, "export_timeout", 600) or 600), cancel=ev)
+            if conn == ops.ACTION:
+                a = None
+                info = self.ops.export_out(src or {}, path, fmt, **lim)
+            else:
+                a = self.adapter(conn)
+                info = a.export(q, path, fmt, **lim)
             why = (self.exports.get(rid) or {}).get("why")
             if why and info.get("note") == "stopped by the user":
                 info["note"] = why
             x = {"state": "done", **info, "done": utc_now()}
             self.mem.update_result(n, rid, lambda r: r.__setitem__("export", dict(r.get("export") or {}, **x)))
             try:
-                fp = a.fingerprint(q)
+                fp = (src or {}).get("fp") or a.fingerprint(q)
             except Exception:
                 fp = str(q)
             self.mem.exported(n, rid, conn, fp, q, info)
-            self.say(f"   ⇩ r{rid} · {info['rows']} rows · {fmt} · {rd.human_bytes(info['bytes'])} · "
+            self.say(f"   ⇩ r{rid} · {info['rows']} {rd.export_unit(fmt)} · {fmt} · {rd.human_bytes(info['bytes'])} · "
                      f"{rd.fmt_ms(info['ms'])}{'' if info['complete'] else ' · ' + (info['note'] or 'partial')} → "
                      f"{rd.home_path(path)}", "ok" if info["complete"] else "warn", n)
         except Exception as e:  # noqa: BLE001 — a failed export is shown on its result
@@ -2974,6 +3003,8 @@ class Agent:
         if not r:
             return f"no result r{rid} in c{n}"
         q, conn = r.get("query") or "", r.get("conn") or ""
+        if conn == ops.ACTION:
+            return self.export_container_result(n, r, fmt)
         if r.get("kind") not in ("rows", "docs") or not q or not conn:
             return f"r{rid} is not a query's rows: nothing to export"
         if conn not in self.conns:
@@ -2987,6 +3018,27 @@ class Agent:
         if a.classify(q)[0] != "read":
             return f"r{rid} is a write: only a read's result is exported"
         self.start_export(n, r, conn, q, fmt if fmt in db.EXPORT_FORMATS else "")
+        return ""
+
+    def export_container_result(self, n: int, r: dict, fmt: str = "") -> str:
+        """X on a container result: its command again, whole (logs without --tail, grep kept), streamed to a file;
+        a result without a command (status, evidence) or with a masked secret: written as it was kept."""
+        rid = int(r.get("id") or 0)
+        if rid in self.exports:
+            return f"r{rid} is being exported"
+        if r.get("kind") == "error":
+            return f"r{rid} is an error: nothing to export"
+        fmt = fmt if fmt in ops.CMD_FORMATS else ""
+        cmd = str(r.get("cmd") or "")
+        try:
+            if cmd and "***" not in cmd:
+                src = self.ops.export_src(cmd, str(r.get("grep") or ""), fmt)
+            else:
+                src = {"result": r, "kind": {"rows": "rows", "docs": "docs", "logs": "logs"}.get(r.get("kind"), "text"),
+                       "slug": ops.slug_of(str(r.get("what") or r.get("query") or "result").split()), "fp": r.get("query")}
+        except ops.ContainerError as e:
+            return f"r{rid}: {e}"
+        self.start_export(n, r, ops.ACTION, src.get("q") or r.get("query") or cmd or "result", fmt, src=src)
         return ""
 
     def stop_exports(self, why: str = "stopped by the user", n: Optional[int] = None) -> int:
@@ -3245,7 +3297,7 @@ class Agent:
         o = self.ops
         try:
             if kind == "container":
-                res = o.run_container(n, q, "you", approve=False, cancel=False)
+                res = o.run_container(n, q, "you", approve=False, cancel=False, export=str(extra.get("export") or ""))
                 meta = (f"{len(res.get('rows') or [])} rows" if res.get("kind") in ("rows", "docs") else
                         f"{len(res.get('lines') or [])} lines" if res.get("kind") == "logs" else res.get("kind"))
                 self.say(f"   {ops.ICON.get(o.cli.name, '▣')} {o.cli.name} → r{res.get('id')} · {meta} · "
@@ -3381,7 +3433,7 @@ class Agent:
         exps = (c.get("exports") or [])[-4:]
         if exps:
             parts.append(["exports", "[EXPORTS] whole results written to files here\n" + "\n".join(
-                f" - r{x.get('r')} {x.get('rows')} rows {x.get('format')} {rd.human_bytes(x.get('bytes'))}"
+                f" - r{x.get('r')} {x.get('rows')} {rd.export_unit(x.get('format'))} {x.get('format')} {rd.human_bytes(x.get('bytes'))}"
                 + ("" if x.get("complete") else f" (partial: {x.get('note') or '?'})")
                 + f" → {rd.home_path(x.get('path'))}: {clip(line1(x.get('q')), 120)}" for x in exps)])
         if c.get("next") and reqs:

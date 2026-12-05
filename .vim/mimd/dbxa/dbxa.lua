@@ -44,7 +44,8 @@
 --             ● pinned · ◦ the context touched it · ✎n facts
 --   DATA      ]] [[ next / previous result · v another view · + more rows · K / <CR> the cell in full · yq yank the
 --             query · Q edit it in QUERY · e explain · E explain analyze · B bench · R run it again · X the whole
---             result to a file · o open the result's file (in your tab, read-only)
+--             result to a file (a container result: its command's whole output) · gX pick the format (raw / csv /
+--             jsonl) · o open the result's file (in your tab, read-only)
 --   CONTEXTS  the cursor shows that context · <CR> goes to it (it becomes current)
 --   CONTEXT   <CR> on a neighbour or a magnet: show it · on a pinned object: unpin · on a result or a bench: jump to
 --             it in DATA · on an export (EXPORTS, a neighbour's ⇩): open the file · on the INCIDENT: go to its context
@@ -1402,6 +1403,15 @@ local function data_keys(b)
   vim.keymap.set("n", "X", on_mark(function(m)
     if m.export == "running" then return notify("r" .. tostring(m.r) .. " is being written") end
     send({ t = "op", op = "export", c = shown(), r = m.r })
+  end), o)
+  -- gX: the format first (a container command's output: raw as printed, or csv / jsonl records)
+  vim.keymap.set("n", "gX", on_mark(function(m)
+    if m.export == "running" then return notify("r" .. tostring(m.r) .. " is being written") end
+    local fmts = m.conn == "container" and { "raw", "csv", "jsonl" } or { "csv", "jsonl" }
+    local c, r = shown(), m.r
+    vim.ui.select(fmts, { prompt = "export r" .. tostring(r) .. " as" }, function(f)
+      if f then send({ t = "op", op = "export", c = c, r = r, format = f }) end
+    end)
   end), o)
   vim.keymap.set("n", "o", on_mark(function(m)
     if nn(m.file) then return open_file(m.file) end

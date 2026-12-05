@@ -131,12 +131,17 @@ map dbxaq : DbxaQuit<CR>
 "  (<CR> or <C-s> runs it, E explain analyze, B bench; @conn on its first line picks the connection).
 "- DATA keys: ]] [[ next / previous result · v another view (table ⇄ record, documents ⇄ table) · + 100 more rows ·
 "  K / <CR> the cell in full · yq yank the query · Q edit it in QUERY · e explain · E explain analyze · B bench ·
-"  R run it again · X write the whole result to a file · o open the result's file (read-only, in your tab).
+"  R run it again · X write the whole result to a file · gX pick its format first · o open the result's file
+"  (read-only, in your tab).
 "  zl / zh scroll a wide table sideways.
 "- Big results: when a read returns more rows than DATA keeps (--fetch, --keep-bytes), DATA shows the first ones and
 "  dbxa writes the whole result to contexts/c<n>/exports/ (⇩ under the rows: writing… then rows · size → path).
 "  ===f [csv|jsonl] [@conn] <query> exports on purpose · ===f the context's files (===f all: every context's) ·
 "  ===fx stops the exports. The CONTEXT card's EXPORTS (and a neighbour's ⇩ line): <CR> opens the file.
+"- Container output exports: ===f [raw|csv|jsonl] @container <cmd> (===f raw <cmd> too), X / gX on a container
+"  result, or a ===ct / ===lg output DATA cut short: the command runs again whole (logs without --tail) into
+"  exports/. raw = the bytes as printed (.log / .json / .txt) · csv / jsonl = records: logs → ts (UTC), level, line ·
+"  ps / stats / images → their columns · events / inspect → one record each, env / command secrets masked. Reads only.
 "- OPS (O / dbxao, under DATA): CONTAINERS (● up ✘ down, state, cpu, mem, a cpu sparkline, ⇄ the connection it
 "  serves and its ping) · INCIDENTS (⚠ open, sev, status, its context, the lesson) · BACKUPS (⛃ size, ✔ verified) ·
 "  AUDIT (the latest writes and failures). <CR>: a container → pinned to the context · an incident → its context ·

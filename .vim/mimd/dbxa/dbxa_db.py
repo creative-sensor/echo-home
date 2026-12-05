@@ -242,7 +242,7 @@ class Sink:
     cancel is set (what was written is kept, marked incomplete)."""
 
     def __init__(self, path: str, fmt: str, max_rows: int = 0, max_bytes: int = 0, cancel=None, header: bool = True):
-        if fmt not in EXPORT_FORMATS:
+        if fmt not in EXPORT_FORMATS + ("raw",):   # raw: a command's output as printed (records = lines)
             raise DbError(f"export formats: {', '.join(EXPORT_FORMATS)}")
         self.path, self.fmt = path, fmt
         self.part = path + ".part"

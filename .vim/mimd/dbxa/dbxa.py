@@ -44,14 +44,17 @@ nvim -> backend
   {"t":"op","op":"pin","id","c"} · {"op":"fold","id"} · {"op":"describe","id"} · {"op":"schema","conn"}
   {"t":"op","op":"view_result","c","r"} · {"op":"more","c","r"} · {"op":"cell","c","r","row","col"}
   {"t":"op","op":"query","c","q","conn","kind":"query"|"explain"|"analyze"|"bench"} · {"op":"rerun","c","r","kind"}
-  {"t":"op","op":"export","c","r","format"?}   result r's whole query to a file · {"op":"exports_stop","c"?}
+  {"t":"op","op":"export","c","r","format"?}   result r's whole query to a file (format csv|jsonl; a container
+      result: its command's whole output, raw|csv|jsonl) · {"op":"exports_stop","c"?}
   {"t":"op","op":"ops"} the OPS pane again · {"op":"ops_logs","name","c"} · {"op":"ops_inspect","name","c"} ·
   {"op":"profile","id","c"} · {"op":"backup","conn","c"} · {"op":"incident","i"} goes to its context ·
   {"op":"hist","c","all":true} the whole console
 Big results: a read with more rows than --fetch (or more bytes than --keep-bytes) keeps its first rows in DATA and is
 written whole to contexts/c<n>/exports/r<k>-<conn>-<words>.csv|jsonl in the background (streamed by the engine:
 COPY, cursors, HTTP); the result shows ⇩ the file (mark.file), the card lists it, the graph keeps it (:DbxaExport,
-EXPORTED from the context) for recall.
+EXPORTED from the context) for recall. A container command's output goes the same way (===f [raw|csv|jsonl]
+@container <cmd>, X on its result, or kept output cut short): raw = the bytes as printed (.log/.json/.txt), csv / jsonl
+= records (logs: ts, level, line; ps / stats / images: their columns; events, inspect: one record each, secrets masked).
 The machine: dbxa_ops watches the database containers (the container CLI: docker, or podman when there is no docker:
 --engine auto; every --monitor seconds): state, health, cpu / mem, pings, the new log lines, the engine's events → the audit
 (audit.jsonl); a signal opens an INCIDENT with a context of
@@ -142,7 +145,9 @@ TUI_HELP = """In the tab: <Tab>/<S-Tab> next/previous pane · q back to your tab
             R refresh the schema
   DATA      ]] [[ next/previous result · v another view (table / record / documents) · + more rows · K the cell in
             full · yq yank the query · e explain it · E explain analyze · B bench it · R run it again ·
-            X write the whole result to a file (csv; jsonl for documents and graphs) · o open the result's file
+            X write the whole result to a file (csv; jsonl for documents and graphs; a container result: its
+            command's whole output, raw logs / csv tables / jsonl documents) · gX choose the format · o open the
+            result's file
   CONTEXTS  the cursor shows that context (console, DATA, CONTEXT) · <CR> go to it (it becomes current)
   CONTEXT   <CR> on a neighbour or a magnet: show it · on a pinned object: unpin · on a result: jump to it in DATA ·
             on an export: open the file · on an incident: its context · m on a magnet: let it go, on a neighbour:
@@ -700,7 +705,8 @@ class Shell:
             for x in exps[::-1][:12]:
                 there = os.path.exists(str(x.get("path") or ""))
                 d.add(("  ⇩ ", "DbxaExport"), (f"r{x.get('r')} ", "DbxaRid"),
-                      (f"{rd.fmt_num(x.get('rows'))} rows · {x.get('format')} · {rd.human_bytes(x.get('bytes'))} ",
+                      (f"{rd.fmt_num(x.get('rows'))} {rd.export_unit(x.get('format'))} · {x.get('format')} · "
+                       f"{rd.human_bytes(x.get('bytes'))} ",
                        "DbxaMeta"), (rd.home_path(x.get("path")), "DbxaFile" if there else "DbxaDim"),
                       ("" if there else "  (gone)", "DbxaWarn"),
                       ("" if x.get("complete") else f"  ⚠ {x.get('note') or 'partial'}", "DbxaWarn"),
@@ -769,7 +775,7 @@ class Shell:
                     d.para(line1(f, 200), "DbxaInsight", first="     ✎ ", limit=1, first_hl="DbxaInsight",
                            row={"n": x["n"]})
                 for e in x.get("exports") or []:
-                    d.add(("     ⇩ ", "DbxaExport"), (f"r{e.get('r')} {rd.fmt_num(e.get('rows'))} rows ", "DbxaMeta"),
+                    d.add(("     ⇩ ", "DbxaExport"), (f"r{e.get('r')} {rd.fmt_num(e.get('rows'))} {rd.export_unit(e.get('format'))} ", "DbxaMeta"),
                           (rd.home_path(e.get("path")), "DbxaFile"), row={"file": e.get("path"), "n": x["n"]})
                 if x.get("measure"):
                     mm = x["measure"]
@@ -1157,13 +1163,15 @@ class Shell:
                 self.say(f"  ⇩ c{j['n']} r{rid} writing… → {rd.home_path(j['path'])}", "DbxaMove", c=here)
             for x in xs[-30:]:
                 there = os.path.exists(str(x.get("path") or ""))
-                self.say(f"  ⇩ c{x.get('c')} r{x.get('r')} · {rd.fmt_num(x.get('rows'))} rows · {x.get('format')} · "
+                self.say(f"  ⇩ c{x.get('c')} r{x.get('r')} · {rd.fmt_num(x.get('rows'))} "
+                         f"{rd.export_unit(x.get('format'))} · {x.get('format')} · "
                          f"{rd.human_bytes(x.get('bytes'))} → {rd.home_path(x.get('path'))}"
                          + ("" if there else " (gone)") + ("" if x.get("complete") else f" ⚠ {x.get('note')}"),
                          "DbxaDim" if there else "DbxaWarn", c=here)
             if not xs and not run:
-                self.say("no exports here yet: ===f [csv|jsonl] <query> writes a whole result to a file; a big "
-                         "result goes to one by itself" + ("" if rest == "all" else " · ===f all: every context"),
+                self.say("no exports here yet: ===f [csv|jsonl] <query> writes a whole result to a file, ===f "
+                         "[raw|csv|jsonl] @container <cmd> a container command's output; a big result goes to one by "
+                         "itself" + ("" if rest == "all" else " · ===f all: every context"),
                          "DbxaDim", c=here)
             return
         if head in ("===ct", "===dk", "===lg", "===ps", "===bk", "===rs", "===pv", "===pf", "===mon", "===in", "===ir", "===au",
@@ -1405,7 +1413,7 @@ class Shell:
             q = rest
             if head == "===f":
                 kind = "export"
-                mm = re.match(r"^(csv|jsonl)\s+(.*)$", q, re.S | re.I)
+                mm = re.match(r"^(raw|csv|jsonl)\s+(.*)$", q, re.S | re.I)
                 if mm:
                     extra["format"] = mm.group(1).lower()
                     q = mm.group(2)
@@ -1430,6 +1438,16 @@ class Shell:
         if not q:
             return self.say(f"{head} needs a query" if kind != "stats" else "===st <topic> [object]", "DbxaWarn",
                             c=None)
+        if kind == "export" and conn not in self.conns and (conn in (ops.ACTION, "ct", ops.OLD, "podman") or
+                                                             (not conn and extra.get("format") == "raw")):
+            # ===f [raw|csv|jsonl] @container <cmd>: a container command's whole output (raw: as printed)
+            n = self.ensure_context(t, c)
+            self.tl.c = n
+            self.say(f"» {t}", "DbxaUser", c=n)
+            return a.run_direct(n, ops.ACTION, q, "", {"export": extra.get("format") or "auto"})
+        if kind == "export" and extra.get("format") == "raw":
+            return self.say("===f raw is for a container command's output (===f raw @container logs <name>); "
+                            "a query's result: ===f csv|jsonl", "DbxaWarn", c=None)
         if conn and conn not in self.conns:
             return self.say(f"no connection {conn} ({', '.join(self.conns)})", "DbxaWarn", c=None)
         n = self.ensure_context(t, c)

@@ -116,13 +116,19 @@ def home_path(p) -> str:
     return "~" + p[len(h):] if h and h != "~" and (p == h or p.startswith(h + os.sep)) else p
 
 
+def export_unit(fmt) -> str:
+    """What an export counts: lines of a raw output, else rows (records)."""
+    return "lines" if fmt == "raw" else "rows"
+
+
 def export_line(o: "Out", x: dict):
     st = x.get("state")
     path = home_path(x.get("path"))
     if st == "running":
         o.add(("  ⇩ ", "DbxaExport"), ("writing the whole result → ", "DbxaExport"), (path, "DbxaFile"))
     elif st == "done":
-        bits = [f"{fmt_num(x.get('rows'))} rows", str(x.get("format") or ""), human_bytes(x.get("bytes")),
+        bits = [f"{fmt_num(x.get('rows'))} {export_unit(x.get('format'))}", str(x.get("format") or ""),
+                human_bytes(x.get("bytes")),
                 fmt_ms(x.get("ms"))]
         o.add(("  ⇩ ", "DbxaExport"), (" · ".join(b for b in bits if b) + " → ", "DbxaExport"), (path, "DbxaFile"),
               ("" if x.get("complete") else f"  ⚠ partial: {x.get('note') or '?'}", "DbxaWarn"))
@@ -820,13 +826,16 @@ def llm_text(res: dict, limit: int = 1600, rows_max: int = 15) -> str:
     if res.get("note"):
         out.append(f"note: {res['note']}")
     x = res.get("export") or {}
+    xl = []     # the export right under the head: a long output's last lines must not cut it off
     if x.get("state") == "running":
-        out.append(f"the whole result is being written to {x.get('path')} ({x.get('format')})")
+        xl.append(f"the whole result is being written to {x.get('path')} ({x.get('format')})")
     elif x.get("state") == "done":
-        out.append(f"exported: {x.get('rows')} rows {x.get('format')} {human_bytes(x.get('bytes'))} → {x.get('path')}"
-                   + ("" if x.get("complete") else f" (partial: {x.get('note')})"))
+        xl.append(f"exported: {x.get('rows')} {export_unit(x.get('format'))} {x.get('format')} "
+                  f"{human_bytes(x.get('bytes'))} → {x.get('path')}"
+                  + ("" if x.get("complete") else f" (partial: {x.get('note')})"))
     elif x:
-        out.append(f"export {x.get('state')}: {x.get('error')}")
+        xl.append(f"export {x.get('state')}: {x.get('error') or x.get('note') or ''}")
+    out[1:1] = xl
     for ins in (res.get("insights") or [])[:5]:
         out.append("insight: " + str(ins.get("text") if isinstance(ins, dict) else ins))
     text = "\n".join(out)
