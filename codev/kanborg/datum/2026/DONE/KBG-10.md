@@ -5,6 +5,7 @@
 KanBorg as an operator
 
 ### 1 SOLUTION
+https://github.com/creative-sensor/echo-home/commit/b4dfa5f9d89bdc29eef615d16fc087b97a127ad8
 
 
 ### 2 NOTES

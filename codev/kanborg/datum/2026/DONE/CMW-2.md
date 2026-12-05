@@ -13,7 +13,7 @@
 
 
 ### 4 JOURNAL
-
+- 2026-12-05 15:02 @knbg: no more relevant and can be close
 
 
 --------------------------------
