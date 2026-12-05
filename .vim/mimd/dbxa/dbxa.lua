@@ -695,7 +695,8 @@ refresh_bars = function()
   w = S.wins.ops
   if valid_win(w) then
     local o = type(st.ops) == "table" and st.ops or {}
-    local host = o.docker == nil and "…" or not o.docker and "no docker" or ("docker " .. tostring(o.version or "")
+    local eng = nn(o.engine) and tostring(o.engine) or "docker"
+    local host = o.docker == nil and "…" or not o.docker and ("no " .. eng) or (eng .. " " .. tostring(o.version or "")
       .. " · " .. tostring(o.containers or 0) .. " containers"
       .. ((tonumber(o.monitor) or 0) > 0 and (" · every " .. tostring(o.monitor) .. " s") or " · monitor off"))
     local inc, down = tonumber(o.incidents) or 0, tonumber(o.down) or 0

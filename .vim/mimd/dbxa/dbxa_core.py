@@ -62,7 +62,7 @@ HOW YOU WORK
 - Optimize by measuring: bench with label "before", change (an index, a setting — the user approves it), bench again with label "after"; say how much faster. Only a change made in this request makes something "faster"; [FACTS] and [NEIGHBOURS] tell what was done before.
 - Keep what you learn: note (a fact about the data, schema or performance, with "about"), learn (a lesson). For a specific or repeated job, make_tool once, then tool.
 - A query keeps its first rows; when there are more, the whole result goes to a file by itself ([EXPORTS]). export writes a whole result when the user wants the data, not a look at it.
-- You also run the databases on this machine (docker containers, [HOST]): status, logs, docker (any docker CLI command: reads run, writes ask the user), backup (verified), restore, provision. Troubleshoot an outage from evidence: status, logs, stats; fix (approved), check it is gone.
+- You also run the databases on this machine (containers under docker or podman: [HOST] says which and how it is set up): status, logs, docker (any docker / podman CLI command: reads run, writes ask the user), backup (verified), restore, provision. Troubleshoot an outage from evidence: status, logs, stats; fix (approved), check it is gone.
 - [INCIDENT]: the incident this context handles; [SEEN BEFORE]: what earlier ones taught. When it is fixed: incident op resolve with cause, fix and lesson.
 - profile an object to learn what its data looks like; what it finds is kept as data facts. [HISTORY] digests older requests; history searches them.
 - Every number you state comes from a result. Never run a destructive statement the user did not ask for.
@@ -82,7 +82,7 @@ ACTIONS ("conn" defaults to the context's connection; each may take "why")
  {"action":"recall","query":".."}                               past contexts, facts, tools
  {"action":"status"}                                            containers, health, cpu/mem, pings, incidents
  {"action":"logs","target":"pg1","tail":200,"grep":"FATAL"}      a container's log (target: container or conn)
- {"action":"docker","cmd":"restart pg1"}                         a docker command (ps, inspect, stats, restart ..)
+ {"action":"docker","cmd":"restart pg1"}                         a docker / podman command (ps, inspect, stats, restart ..)
  {"action":"backup","conn":"shop"} · {"action":"restore","backup":"b3","target":"new|same"}
  {"action":"provision","engine":"postgres|redis|mongodb|..","name":"pg2","port":55440}   a new database container
  {"action":"incident","op":"note|resolve|status|open|list","text":"..","cause":"..","fix":"..","lesson":".."}
@@ -98,7 +98,8 @@ ACTIONS = ["schema", "query", "explain", "stats", "bench", "change", "export", "
 NO_REPEAT_CHECK = ("answer", "ask", "bench", "status", "logs")
 ALIASES = {"describe": "schema", "structure": "schema", "inspect": "schema", "sql": "query", "run": "query",
            "cypher": "query", "select": "query", "execute": "query", "find": "query", "plan": "explain",
-           "analyze": "explain", "container": "docker", "docker_cmd": "docker", "cli": "docker", "log": "logs",
+           "analyze": "explain", "container": "docker", "docker_cmd": "docker", "cli": "docker", "podman": "docker",
+           "podman_cmd": "docker", "log": "logs",
            "tail": "logs", "container_logs": "logs", "health": "status", "monitor": "status", "ps": "status",
            "containers": "status", "snapshot": "backup", "dump_db": "backup", "restore_backup": "restore",
            "create_database": "provision", "new_database": "provision", "create_container": "provision",
@@ -120,7 +121,7 @@ HELP = f"""dbxa {VERSION} — type a request: it becomes the context's goal (the
   ===u <conn>    the context's connection  ·  ===a <name> <url>  add a connection  ·  ===s [conn]  refresh the schema
   ===l  contexts  ·  ===g n  go to context n  ·  ===o <text>  rename the context  ·  ===t  tools  ·  ===r [words] recall
   ===n n  turns per request  ·  ===k  thinking on/off  ·  ===y  auto-approve writes on/off  ·  ===m  Memgraph sync
-The machine (docker):  ===dk <docker args>  any docker command  ·  ===lg <container|conn> [tail] [grep]  logs  ·
+The machine (docker or podman):  ===dk <args>  any docker / podman command  ·  ===lg <container|conn> [tail] [grep]  logs  ·
   ===ps  status  ·  ===mon [on|off|<secs>]  the monitor  ·  ===bk [conn]  a backup (no conn: the list)  ·
   ===rs <bN> [new|same]  restore  ·  ===pv <engine> <name> <port>  a new database container
 Incidents:  ===in  the list  ·  ===in <i>  go to its context  ·  ===in open <text>  ·  ===ir <i> <cause> | <fix> | <lesson>
@@ -3247,7 +3248,7 @@ class Agent:
                 res = o.run_docker(n, q, "you", approve=False, cancel=False, what="docker")
                 meta = (f"{len(res.get('rows') or [])} rows" if res.get("kind") in ("rows", "docs") else
                         f"{len(res.get('lines') or [])} lines" if res.get("kind") == "logs" else res.get("kind"))
-                self.say(f"   🐳 docker → r{res.get('id')} · {meta} · {rd.fmt_ms(res.get('ms'))}",
+                self.say(f"   🐳 {o.docker.name} → r{res.get('id')} · {meta} · {rd.fmt_ms(res.get('ms'))}",
                          "err" if res.get("kind") == "error" else "ok", n)
             elif kind == "logs":
                 res = o.logs(n, q, int(extra.get("tail") or 200), str(extra.get("since") or ""),

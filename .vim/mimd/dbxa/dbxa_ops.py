@@ -1,8 +1,14 @@
 #!/usr/bin/env python
 """
-dbxa's hands on this machine: the docker CLI and the database servers in containers.
+dbxa's hands on this machine: the container CLI (docker, or podman) and the database servers in containers.
 
-  Docker        the docker CLI (local daemon only): containers (ps + inspect), stats, logs, events, any subcommand
+  Docker        the container CLI: docker, or podman when the machine has no docker (--docker auto: docker when its
+                daemon answers, else podman; or --docker podman / a path). One face for both: containers (ps +
+                inspect), stats, logs (times in UTC), events (in docker's shape), any subcommand. Local only: no -H /
+                --context / --url / --connection (podman on macOS / Windows: its own machine, the default connection).
+                podman: rootless or rootful, its facts (cgroups, linger, podman-restart.service) are notes for the
+                prompt; images are given with their registry (short names fail without a TTY); health checks that
+                podman's systemd timer does not run are run by the monitor (podman healthcheck run)
   classify      a docker command's level: read (ps, logs, inspect, stats …) · write (start, stop, restart, exec, run,
                 cp …: the user approves) · danger (rm, kill, prune, volume rm, exec rm -rf / dropdb / FLUSHALL …:
                 y / n every time); exec is judged by the command it runs (psql -c by its SQL, redis-cli by its command)
@@ -87,6 +93,41 @@ def pct(s) -> Optional[float]:
         return None
 
 
+def iso_epoch(s) -> float:
+    """An ISO / RFC 3339 time → epoch seconds: Z, +07:00, +0700, a fraction, Go's '2026-11-07 16:58:37.4 +0700 +07'
+    (podman gives local times with their offset); 0.0 for none, Go's zero time or garbage."""
+    m = re.match(r"^\s*(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?\s*(Z|[+-]\d\d:?\d\d)?", str(s or ""))
+    if not m or m.group(1).startswith("0001"):
+        return 0.0
+    import calendar
+    try:
+        t = float(calendar.timegm(time.strptime(f"{m.group(1)}T{m.group(2)}", "%Y-%m-%dT%H:%M:%S")))
+    except ValueError:
+        return 0.0
+    z = m.group(4) or "Z"
+    if z != "Z":
+        t -= (-1 if z[0] == "-" else 1) * (int(z[1:3]) * 3600 + int(z[-2:]) * 60)
+    return t + (float("0" + m.group(3)) if m.group(3) else 0.0)
+
+
+def utc_iso(s) -> str:
+    """Any ISO time as UTC 'YYYY-mm-ddTHH:MM:SSZ' ('' for none / Go's zero time)."""
+    e = iso_epoch(s)
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e)) if e else ""
+
+
+LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?([+-]\d\d:\d\d) ")
+
+
+def log_utc(ln: str) -> str:
+    """A log line's leading time with an offset (podman logs -t) in UTC with Z, as docker gives it."""
+    m = LOG_TS.match(ln)
+    if not m:
+        return ln
+    e = iso_epoch(m.group(1) + m.group(3))
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(e)) + (m.group(2) or "") + "Z " + ln[m.end():]
+
+
 def mask_cmd(s: str) -> str:
     """A command line with its secrets hidden (URL passwords, *PASSWORD*=…, -a / --password values)."""
     s = db.mask(str(s or ""))
@@ -130,16 +171,26 @@ def container_of(x: dict) -> dict:
         k, _, v = str(kv).partition("=")
         env[k] = v
     labels = cfg.get("Labels") or {}
+    health = st.get("Health") or st.get("Healthcheck") or {}
+    hc_cfg = cfg.get("Healthcheck") or {}
+    hc_on = bool(hc_cfg.get("Test")) and (hc_cfg.get("Test") or [""])[0] != "NONE"
+    hlog = health.get("Log") or []
+    state = str(st.get("Status") or "")
+    state = {"stopped": "exited", "configured": "created", "initialized": "created"}.get(state, state)  # podman's
     return {"name": (x.get("Name") or "").lstrip("/"), "id": (x.get("Id") or "")[:12], "image": image,
-            "engine": engine_of_image(image), "state": st.get("Status") or "", "running": bool(st.get("Running")),
-            "health": (st.get("Health") or {}).get("Status") or "", "exit_code": st.get("ExitCode"),
-            "oom": bool(st.get("OOMKilled")), "error": st.get("Error") or "", "started": st.get("StartedAt") or "",
-            "finished": st.get("FinishedAt") or "", "restarts": int(x.get("RestartCount") or 0),
+            "engine": engine_of_image(image), "state": state, "running": bool(st.get("Running")),
+            "health": health.get("Status") or "", "exit_code": st.get("ExitCode"),
+            "health_every": (int(hc_cfg.get("Interval") or 30e9) / 1e9) if hc_on else 0,
+            "health_last": utc_iso(hlog[-1].get("End")) if hlog and isinstance(hlog[-1], dict) else "",
+            "oom": bool(st.get("OOMKilled")), "error": st.get("Error") or "", "started": utc_iso(st.get("StartedAt")),
+            "finished": utc_iso(st.get("FinishedAt")), "restarts": int(x.get("RestartCount") or 0),
             "restart_policy": (hc.get("RestartPolicy") or {}).get("Name") or "no", "mem_limit": int(hc.get("Memory") or 0),
-            "ports": ports, "env": env, "cmd": cfg.get("Cmd") or [], "created": x.get("Created") or "",
+            "ports": ports, "env": env, "cmd": cfg.get("Cmd") or [], "created": utc_iso(x.get("Created")),
             "mounts": [{"type": m.get("Type") or "", "name": m.get("Name") or "", "source": m.get("Source") or "",
                         "dest": m.get("Destination") or ""} for m in x.get("Mounts") or []],
-            "compose": labels.get("com.docker.compose.project") or "", "managed": labels.get("dbxa.managed") == "1"}
+            "compose": labels.get("com.docker.compose.project") or labels.get("io.podman.compose.project") or "",
+            "unit": labels.get("PODMAN_SYSTEMD_UNIT") or "", "infra": bool(x.get("IsInfra")),
+            "managed": labels.get("dbxa.managed") == "1"}
 
 
 def public(c: dict) -> dict:
@@ -163,12 +214,8 @@ def ports_text(c: dict) -> str:
 
 def age(iso: str) -> str:
     """'3m', '2h', '5d' since an ISO time ('' when none)."""
-    if not iso or iso.startswith("0001"):
-        return ""
-    try:
-        import calendar
-        t = calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S"))
-    except ValueError:
+    t = iso_epoch(iso)
+    if not t:
         return ""
     s = max(0, time.time() - t)
     for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
@@ -197,45 +244,188 @@ def state_text(c: dict) -> str:
     return " · ".join(bits)
 
 
-# ---------------------------------------------------------------- the docker CLI
+# ---------------------------------------------------------------- the container CLI: docker or podman
+PODMAN_EVENT = {"died": "die"}
+QUIET_EVENTS = ("exec", "top", "attach", "resize", "copy", "archive-path", "extract-to-dir", "init", "cleanup",
+                "mount", "unmount", "sync", "checkpoint")
+
+
+def flavor_of(exe: str) -> str:
+    """'podman' or 'docker' by what the CLI says it is (podman-docker's 'docker' shim is podman)."""
+    if not exe:
+        return "docker"
+    if os.path.basename(exe).lower().startswith("podman"):
+        return "podman"
+    try:
+        p = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        out = (p.stdout + p.stderr).decode("utf-8", "replace").lower()
+    except (OSError, subprocess.TimeoutExpired):
+        return "docker"
+    return "podman" if "podman" in out else "docker"
+
+
+def podman_facts(info: dict) -> dict:
+    """What matters of 'podman info' for running databases: rootless, cgroups, events, the network, remote."""
+    host = info.get("host") or {}
+    sec = host.get("security") or {}
+    return {"version": str((info.get("version") or {}).get("Version") or ""), "rootless": bool(sec.get("rootless")),
+            "remote": bool(host.get("serviceIsRemote")), "cgroups": str(host.get("cgroupVersion") or ""),
+            "events": str(host.get("eventLogger") or ""), "network": str(host.get("networkBackend") or ""),
+            "rootless_net": str(host.get("rootlessNetworkCmd") or ""), "os": str(host.get("os") or ""),
+            "hostname": str(host.get("hostname") or "")}
+
+
+def podman_notes(f: dict) -> List[str]:
+    """Facts of this podman that change how a database lives on it (for the prompt and the banner)."""
+    notes = []
+    if f.get("rootless"):
+        if f.get("linger") == "no":
+            notes.append(f"rootless podman with linger off: the containers stop when {f.get('user') or 'the user'} "
+                         f"logs out (loginctl enable-linger {f.get('user') or '$USER'} keeps them)")
+        if f.get("cgroups") == "v1":
+            notes.append("rootless on cgroups v1: no stats, no --memory / --cpus limits")
+        notes.append("rootless: host ports below 1024 need net.ipv4.ip_unprivileged_port_start; volumes live in the "
+                     "user's storage (podman unshare to read them)")
+    if f.get("restart_service") and f["restart_service"] != "enabled":
+        notes.append("podman-restart.service is " + f["restart_service"] + ": a --restart policy covers exits, not a "
+                     "reboot (systemctl " + ("--user " if f.get("rootless") else "") + "enable podman-restart.service, "
+                     "or a quadlet unit)")
+    if f.get("remote"):
+        notes.append("the containers run in a podman machine (a VM): its ports reach this host through it; "
+                     "podman machine start when it is down")
+    return notes
+
+
 class Docker:
-    def __init__(self, exe: str = "docker", timeout: float = 60.0):
-        self.exe = shutil.which(exe or "docker") or ""
+    """The container CLI on this machine: docker, or podman. One face for both: containers as inspect shows them,
+    stats, logs (times in UTC), events (docker's shape). .name is 'docker' or 'podman'."""
+
+    def __init__(self, exe: str = "auto", timeout: float = 60.0):
+        self.want = str(exe or "auto").strip()
         self.timeout = timeout
         self.version = ""
         self.ok = False
-        self.error = "" if self.exe else "no docker CLI on PATH"
+        self.ever_ok = False
         self.checked = 0.0
+        self.facts: dict = {}
+        self.notes: List[str] = []
+        self.candidates: List[str] = []
+        self.pick()
 
-    def _run(self, args: List[str], timeout: Optional[float] = None, merge: bool = False,
-             data: Optional[bytes] = None) -> Tuple[int, str, str]:
-        if not self.exe:
-            raise DockerError(self.error)
+    def pick(self):
+        """--docker auto: docker, then podman (check() takes the first whose engine answers); else the one named."""
+        auto = self.want.lower() in ("auto", "")
+        if auto:
+            found = [p for p in (shutil.which("docker"), shutil.which("podman")) if p]
+        else:
+            w = os.path.expanduser(self.want)
+            p = shutil.which(w) or (w if os.path.isfile(w) and os.access(w, os.X_OK) else "")
+            found = [p] if p else []
+        self.candidates = found
+        self.exe = found[0] if found else ""
+        self.name = flavor_of(self.exe) if self.exe else ("podman" if "podman" in self.want.lower() else "docker")
+        self.error = "" if self.exe else ("no docker or podman CLI on PATH" if auto else f"no {self.want} CLI on PATH")
+
+    def desc(self) -> str:
+        """'docker 28.3.3' · 'podman 5.6.2 (rootless, cgroups v2)'."""
+        bits = []
+        if self.name == "podman" and self.facts:
+            bits.append("rootless" if self.facts.get("rootless") else "rootful")
+            if self.facts.get("remote"):
+                bits.append("podman machine")
+            if self.facts.get("cgroups"):
+                bits.append("cgroups " + self.facts["cgroups"])
+        return f"{self.name} {self.version or '?'}" + (f" ({', '.join(bits)})" if bits else "")
+
+    def _exec(self, exe: str, args: List[str], timeout: Optional[float] = None, merge: bool = False,
+              data: Optional[bytes] = None) -> Tuple[int, str, str]:
+        name = flavor_of(exe) if exe != self.exe else self.name
         try:
-            p = subprocess.run([self.exe] + [str(a) for a in args], input=data,
+            p = subprocess.run([exe] + [str(a) for a in args], input=data,
                                stdin=None if data is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT if merge else subprocess.PIPE, timeout=timeout or self.timeout)
         except subprocess.TimeoutExpired:
-            raise DockerError(f"docker {args[0] if args else ''}: no answer in {timeout or self.timeout:.0f} s")
+            raise DockerError(f"{name} {args[0] if args else ''}: no answer in {timeout or self.timeout:.0f} s")
         except OSError as e:
             raise DockerError(str(e))
         return (p.returncode, p.stdout.decode("utf-8", "replace"),
                 (p.stderr or b"").decode("utf-8", "replace") if not merge else "")
 
+    def _run(self, args: List[str], timeout: Optional[float] = None, merge: bool = False,
+             data: Optional[bytes] = None) -> Tuple[int, str, str]:
+        if not self.exe:
+            raise DockerError(self.error)
+        return self._exec(self.exe, args, timeout, merge, data)
+
+    def probe(self, exe: str) -> Tuple[bool, str, str, dict]:
+        """(answers, version, error, facts) of one CLI's engine."""
+        name = flavor_of(exe)
+        try:
+            if name == "podman":
+                rc, out, err = self._exec(exe, ["info", "--format", "json"], timeout=30)
+                if rc == 0:
+                    try:
+                        f = podman_facts(json.loads(out))
+                    except ValueError:
+                        return False, "", "podman info: " + line1(out, 160), {}
+                    return True, f["version"], "", self.host_facts(f)
+            else:
+                rc, out, err = self._exec(exe, ["version", "--format", "{{.Server.Version}}"], timeout=10)
+                if rc == 0 and out.strip():
+                    return True, out.strip(), "", {}
+            return False, "", line1(err or out, 240) or f"the {name} engine does not answer", {}
+        except DockerError as e:
+            return False, "", str(e), {}
+
+    @staticmethod
+    def host_facts(f: dict) -> dict:
+        """podman on this Linux host: the user's linger, podman-restart.service (systemd)."""
+        import sys
+        if f.get("remote") or not sys.platform.startswith("linux") or not shutil.which("systemctl"):
+            return f
+        import getpass
+        try:
+            f["user"] = getpass.getuser()
+        except Exception:  # noqa: BLE001
+            f["user"] = ""
+        try:
+            if f.get("rootless") and shutil.which("loginctl"):
+                p = subprocess.run(["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"],
+                                   capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+                v = p.stdout.decode().strip()
+                f["linger"] = v if v in ("yes", "no") else ""
+            p = subprocess.run(["systemctl"] + (["--user"] if f.get("rootless") else []) +
+                               ["is-enabled", "podman-restart.service"], capture_output=True, timeout=5,
+                               stdin=subprocess.DEVNULL)
+            f["restart_service"] = p.stdout.decode().strip().splitlines()[0] if p.stdout.strip() else ""
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            pass
+        return f
+
     def check(self, force: bool = False) -> bool:
+        """The engine answers (looked at most once a minute). With --docker auto and no answer yet, the other CLI
+        is tried too: a machine with podman only, or docker's daemon down and podman up."""
         if not self.exe:
             return False
         if not force and time.time() - self.checked < 60:
             return self.ok
         self.checked = time.time()
-        try:
-            rc, out, err = self._run(["version", "--format", "{{.Server.Version}}"], timeout=10)
-            self.ok = rc == 0 and bool(out.strip())
-            self.version = out.strip() if self.ok else ""
-            self.error = "" if self.ok else (line1(err or out, 160) or "the docker daemon does not answer")
-        except DockerError as e:
-            self.ok, self.error = False, str(e)
-        return self.ok
+        order = [self.exe]
+        if self.want.lower() in ("auto", "") and not self.ever_ok:
+            order += [x for x in self.candidates if x != self.exe]
+        first_err = ""
+        for exe in order:
+            ok, ver, err, facts = self.probe(exe)
+            if ok:
+                if exe != self.exe:
+                    self.exe, self.name = exe, flavor_of(exe)
+                self.ok, self.version, self.error, self.ever_ok = True, ver, "", True
+                self.facts = facts
+                self.notes = podman_notes(facts) if self.name == "podman" else []
+                return True
+            first_err = first_err or (f"{flavor_of(exe)}: {err}" if len(order) > 1 else err)
+        self.ok, self.version, self.error = False, "", first_err
+        return False
 
     def ps(self) -> List[dict]:
         rc, out, err = self._run(["ps", "-a", "-q", "--no-trunc"], timeout=20)
@@ -244,23 +434,35 @@ class Docker:
         ids = out.split()
         if not ids:
             return []
-        rc, out, err = self._run(["inspect"] + ids, timeout=30)
+        rc, out, err = self._run((["container", "inspect"] if self.name == "podman" else ["inspect"]) + ids,
+                                 timeout=30)
         try:
             raw = json.loads(out or "[]")
         except ValueError:
-            raise DockerError("docker inspect: " + line1(err or out, 200))
-        return [container_of(x) for x in raw if isinstance(x, dict)]
+            raise DockerError(f"{self.name} inspect: " + line1(err or out, 200))
+        return [c for c in (container_of(x) for x in raw if isinstance(x, dict)) if not c.get("infra")]
 
     def stats(self) -> Dict[str, dict]:
-        rc, out, err = self._run(["stats", "--no-stream", "--format", "{{json .}}"], timeout=40)
+        if self.name == "podman":   # its {{json .}} is raw numbers; these fields are docker's strings
+            fmt = "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}"
+            keys = ("Name", "CPUPerc", "MemUsage", "MemPerc", "NetIO", "BlockIO", "PIDs")
+        else:
+            fmt, keys = "{{json .}}", ()
+        rc, out, err = self._run(["stats", "--no-stream", "--format", fmt], timeout=40)
         if rc:
             raise DockerError(line1(err, 200))
         res = {}
         for ln in out.splitlines():
-            try:
-                x = json.loads(ln)
-            except ValueError:
-                continue
+            if keys:
+                parts = ln.split("\t")
+                if len(parts) != len(keys):
+                    continue
+                x = dict(zip(keys, parts))
+            else:
+                try:
+                    x = json.loads(ln)
+                except ValueError:
+                    continue
             used, _, lim = str(x.get("MemUsage") or "").partition("/")
             nin, _, nout = str(x.get("NetIO") or "").partition("/")
             bin_, _, bout = str(x.get("BlockIO") or "").partition("/")
@@ -281,8 +483,9 @@ class Docker:
             args += ["--until", str(until)]
         rc, out, _ = self._run(args + [name], timeout=30, merge=True)
         if rc:
-            raise DockerError(line1(out, 300) or f"docker logs {name} failed")
-        return out.splitlines()
+            raise DockerError(line1(out, 300) or f"{self.name} logs {name} failed")
+        lines = out.splitlines()
+        return [log_utc(ln) for ln in lines] if self.name == "podman" else lines
 
     def events(self, since: int, until: int) -> List[dict]:
         rc, out, err = self._run(["events", "--since", str(int(since)), "--until", str(int(until)),
@@ -292,17 +495,23 @@ class Docker:
         res = []
         for ln in out.splitlines():
             try:
-                res.append(json.loads(ln))
+                ev = json.loads(ln)
             except ValueError:
-                pass
+                continue
+            if isinstance(ev, dict):
+                res.append(ev if "Actor" in ev else podman_event(ev))
         return res
 
     def stream_to_file(self, args: List[str], path: str, timeout: float, cancel=None) -> str:
-        """docker <args> with its stdout written to path (.part, then renamed); its stderr comes back."""
+        """<cli> <args> with its stdout written to path (.part, then renamed); its stderr comes back."""
+        if not self.exe:
+            raise DockerError(self.error)
         return stream_cmd([self.exe] + [str(a) for a in args], path, timeout, cancel)
 
     def feed(self, args: List[str], path: str, timeout: float) -> Tuple[int, str]:
-        """docker <args> reading the file at path on its stdin (a restore, a verify); (rc, output)."""
+        """<cli> <args> reading the file at path on its stdin (a restore, a verify); (rc, output)."""
+        if not self.exe:
+            raise DockerError(self.error)
         with open(path, "rb") as f:
             try:
                 p = subprocess.run([self.exe] + [str(a) for a in args], stdin=f, stdout=subprocess.PIPE,
@@ -310,6 +519,24 @@ class Docker:
             except subprocess.TimeoutExpired:
                 return 124, f"no end in {timeout:.0f} s"
         return p.returncode, p.stdout.decode("utf-8", "replace")
+
+
+def podman_event(ev: dict) -> dict:
+    """A podman event ({"ID","Name","Status","time","health_status","ContainerExitCode"…}) in docker's shape."""
+    st = str(ev.get("Status") or "")
+    act = PODMAN_EVENT.get(st, st)
+    hs = ev.get("health_status") or ev.get("HealthStatus") or ""
+    if act == "health_status" and hs:
+        act = f"health_status: {hs}"
+    attrs = {str(k): str(v) for k, v in (ev.get("Attributes") or {}).items()}
+    attrs["name"] = str(ev.get("Name") or attrs.get("name") or "")
+    if ev.get("ContainerExitCode") is not None:
+        attrs["exitCode"] = str(ev.get("ContainerExitCode"))
+    t = ev.get("time")
+    if not isinstance(t, (int, float)):
+        t = iso_epoch(ev.get("Time") or t) or 0
+    return {"Type": str(ev.get("Type") or "container"), "Action": act, "status": act, "id": ev.get("ID") or "",
+            "from": ev.get("Image") or "", "Actor": {"ID": ev.get("ID") or "", "Attributes": attrs}, "time": t}
 
 
 def stream_cmd(cmd: List[str], path: str, timeout: float, cancel=None) -> str:
@@ -358,7 +585,8 @@ def stream_cmd(cmd: List[str], path: str, timeout: float, cancel=None) -> str:
 
 # ---------------------------------------------------------------- docker commands: parse, classify, shape
 GLOBAL_REFUSED = ("-H", "--host", "-c", "--context", "--config", "--tls", "--tlsverify", "--tlscacert", "--tlscert",
-                  "--tlskey")
+                  "--tlskey", "-r", "--remote", "--url", "--connection", "--identity", "--root", "--runroot",
+                  "--storage-driver", "--storage-opt", "--runtime", "--cgroup-manager", "--ssh", "--module")
 READ_SUB = {"ps", "inspect", "logs", "stats", "top", "port", "images", "events", "version", "info", "diff", "history",
             "search"}
 WRITE_SUB = {"start", "stop", "restart", "pause", "unpause", "exec", "cp", "run", "create", "pull", "update",
@@ -371,13 +599,43 @@ GROUPS = {"container": ({"ls", "list", "ps", "inspect", "logs", "stats", "top", 
           "network": ({"ls", "list", "inspect"}, {"rm", "prune"}),
           "system": ({"df", "info", "events"}, {"prune"}),
           "compose": ({"ps", "logs", "ls", "config", "images", "top", "version"}, {"down", "rm", "kill"}),
-          "builder": ({"ls", "du"}, {"prune"})}
+          "builder": ({"ls", "du"}, {"prune"}),
+          # podman's own
+          "pod": ({"ps", "ls", "list", "inspect", "logs", "stats", "top", "exists"}, {"rm", "prune", "kill"}),
+          "healthcheck": ({"run"}, set()),
+          "generate": ({"systemd", "kube", "spec"}, set()),
+          "kube": ({"generate"}, {"down"}),
+          "play": (set(), set()),
+          "machine": ({"list", "ls", "info", "inspect"}, {"rm", "reset", "ssh"}),
+          "secret": ({"ls", "list", "exists", "inspect"}, {"rm"}),
+          "quadlet": ({"list", "print"}, {"rm"}),
+          "manifest": ({"inspect", "exists"}, {"rm"}),
+          "artifact": ({"ls", "inspect"}, {"rm"})}
+for _g, _r in (("container", {"exists"}), ("image", {"exists", "tree", "diff"}), ("volume", {"exists"}),
+               ("network", {"exists"}), ("system", {"check"})):
+    GROUPS[_g][0].update(_r)
+GROUPS["system"][1].add("reset")
+GROUPS["container"][1].add("cleanup")
 EXEC_VAL = {"-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file"}
 RUN_VAL = {"-e", "--env", "-p", "--publish", "-v", "--volume", "--name", "-u", "--user", "-w", "--workdir",
            "--network", "--net", "-m", "--memory", "--cpus", "--restart", "--label", "-l", "--env-file", "--entrypoint",
            "--health-cmd", "--health-interval", "--health-timeout", "--health-retries", "--mount", "-h", "--hostname",
            "--shm-size", "--platform", "--ulimit", "--log-opt", "--log-driver", "--add-host", "--cap-add", "--cap-drop",
-           "--memory-swap", "--pid", "--ipc", "--tmpfs", "--device", "--user", "--stop-timeout", "--stop-signal"}
+           "--memory-swap", "--pid", "--ipc", "--tmpfs", "--device", "--user", "--stop-timeout", "--stop-signal",
+           "--annotation", "--arch", "--authfile", "--blkio-weight", "--cgroup-parent", "--cgroupns", "--cgroups",
+           "--cidfile", "--cpu-period", "--cpu-quota", "--cpu-shares", "-c", "--cpuset-cpus", "--cpuset-mems", "--dns",
+           "--dns-option", "--dns-search", "--expose", "--gidmap", "--gpus", "--group-add", "--health-on-failure",
+           "--health-start-period", "--health-startup-cmd", "--health-startup-interval", "--ip", "--ip6",
+           "--label-file", "--log-opt", "--mac-address", "--memory-reservation", "--memory-swappiness",
+           "--network-alias", "--oom-score-adj", "--os", "--pidfile", "--pids-limit", "--pod", "--pull", "--requires",
+           "--retry", "--retry-delay", "--runtime", "--sdnotify", "--secret", "--security-opt", "--sysctl",
+           "--systemd", "--timeout", "--tz", "--uidmap", "--umask", "--unsetenv", "--userns", "--uts", "--variant",
+           "--volumes-from", "--storage-opt", "--domainname", "--init-path", "--cpu-rt-period", "--cpu-rt-runtime",
+           "--device-read-bps", "--device-write-bps", "--device-read-iops", "--device-write-iops", "--preserve-fds",
+           "-a", "--attach", "--detach-keys", "--env-merge", "--hostuser", "--passwd-entry", "--group-entry",
+           "--personality", "--rdt-class", "--seccomp-policy", "--subgidname", "--subuidname", "--image-volume",
+           "--link-local-ip", "--decryption-key", "--chrootdirs", "--conmon-pidfile", "--pod-id-file", "--platform"}
+SHORT_IMAGE = re.compile(r"^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*(:[\w][\w.-]{0,127})?(@sha256:[0-9a-f]{64})?$")
 READ_TOOLS = {"pg_isready", "pg_dump", "pg_dumpall", "pg_controldata", "mongodump", "cat", "ls", "df", "du", "tail",
               "head", "grep", "egrep", "ps", "free", "uptime", "whoami", "id", "date", "hostname", "stat", "find", "wc",
               "redis-check-rdb", "redis-check-aof", "env", "printenv", "uname", "nproc", "mount", "lsof", "netstat",
@@ -388,16 +646,18 @@ DANGER_WORDS = re.compile(r"\b(rm\s+-[a-z]*[rf]|dropdb|dropuser|pg_resetwal|pg_r
 
 
 def docker_args(cmd) -> List[str]:
-    """A docker command (text or list) as its arguments, without 'docker'; refuses remote daemons."""
+    """A docker / podman command (text or list) as its arguments, without 'docker' / 'podman'; refuses remote
+    engines (-H, --context, --url, --connection …): the default engine of this machine only."""
     args = shlex.split(cmd) if isinstance(cmd, str) else [str(x) for x in cmd]
-    if args and os.path.basename(args[0]).lower() in ("docker", "docker.exe"):
+    if args and os.path.basename(args[0]).lower() in ("docker", "docker.exe", "podman", "podman.exe", "podman-remote"):
         args = args[1:]
     if not args:
-        raise DockerError("docker <command> …: ps, logs <name>, stats, inspect <name>, restart <name> …")
+        raise DockerError("<command> …: ps, logs <name>, stats, inspect <name>, restart <name> …")
     while args and args[0].startswith("-"):
         f = args[0].split("=", 1)[0]
         if f in GLOBAL_REFUSED:
-            raise DockerError("dbxa runs docker on this machine only (no -H / --context / --config)")
+            raise DockerError("dbxa runs containers on this machine only (no -H / --context / --url / --connection / "
+                              "--root …)")
         raise DockerError(f"the global flag {args[0]} is not taken: put the subcommand first")
     return args
 
@@ -450,50 +710,94 @@ def classify_inner(inner: List[str]) -> Tuple[str, str]:
 
 def classify(args: List[str]) -> Tuple[str, str]:
     sub, rest = args[0], args[1:]
+    if sub == "system" and rest[:1] == ["connection"]:
+        return ("read", "") if rest[1:2] in (["list"], ["ls"]) else ("write", "podman system connection")
+    if sub == "system" and rest[:1] == ["check"] and any(x in ("--repair", "-r", "--force", "-f") for x in rest):
+        return "write", "podman system check --repair"
+    if sub in ("play", "kube") and rest[:1] == ["kube" if sub == "play" else "play"]:
+        return ("danger", f"{sub} {rest[0]} --down") if "--down" in rest else ("write", f"podman {sub} {rest[0]}")
+    if sub == "auto-update":
+        return ("read", "") if "--dry-run" in rest else ("write", "podman auto-update")
+    if sub in ("init", "mount", "unmount", "umount", "untag", "rename", "restore", "checkpoint"):
+        return "write", f"{sub}"
     if sub in GROUPS:
         reads, dangers = GROUPS[sub]
         sub2 = rest[0] if rest else ""
         if sub2 in reads:
             return "read", ""
         if sub2 in dangers:
-            return "danger", f"docker {sub} {sub2}"
+            return "danger", f"{sub} {sub2}"
         if sub == "container" and sub2:
             return classify([sub2] + rest[1:])
-        return "write", f"docker {sub} {sub2}".strip()
+        return "write", f"{sub} {sub2}".strip()
     if sub in READ_SUB:
         return "read", ""
     if sub in DANGER_SUB:
-        return "danger", f"docker {sub}"
+        return "danger", f"{sub}"
     if sub == "exec":
         _, after = _split_opts(rest, EXEC_VAL)
         lvl, why = classify_inner(after[1:])
         return lvl, why or "exec"
     if sub == "run":
         text = " ".join(rest)
-        if "--privileged" in rest or re.search(r"(?:-v|--volume)[ =](/|/var/run/docker\.sock)(:|\s|$)", text) or \
+        if "--privileged" in rest or re.search(r"(?:-v|--volume)[ =](/|/var/run/docker\.sock|\S*/podman\.sock)(:|\s|$)",
+                                               text) or \
                 "--pid=host" in text or re.search(r"--pid\s+host", text):
-            return "danger", "host access (--privileged, / or docker.sock mounted, host pid)"
-        return "write", "docker run"
+            return "danger", "host access (--privileged, / or docker.sock / podman.sock mounted, host pid)"
+        return "write", "run"
     if sub in WRITE_SUB:
-        return "write", f"docker {sub}"
-    return "write", f"docker {sub}"
+        return "write", f"{sub}"
+    return "write", f"{sub}"
 
 
-def prepare(args: List[str]) -> List[str]:
-    """A command made safe to run without a terminal: structured output, no following, no TTY, run detached."""
+def qualify(image: str) -> str:
+    """An image with its registry: podman refuses a short name it cannot resolve without a TTY (short-name-mode
+    enforcing): 'postgres:16' → 'docker.io/library/postgres:16', 'memgraph/memgraph' → 'docker.io/memgraph/memgraph'."""
+    if not SHORT_IMAGE.match(image or "") or re.fullmatch(r"[\d.]+[kmgtb]?", image or ""):
+        return image
+    first = image.split("/", 1)[0]
+    if "/" in image and ("." in first or ":" in first or first == "localhost"):
+        return image
+    return ("docker.io/" if "/" in image else "docker.io/library/") + image
+
+
+def prepare(args: List[str], podman: bool = False) -> List[str]:
+    """A command made safe to run without a terminal: structured output, no following, no TTY, run detached.
+    podman: images with their registry, logs -n N → --tail N (podman's -n is --names); service / unshare / an
+    interactive machine ssh / secrets shown are refused."""
     sub = args[0]
     a = list(args)
+    if podman:
+        if sub == "unshare" or (sub == "system" and a[1:2] == ["service"]):
+            raise DockerError(f"podman {sub}{' service' if sub == 'system' else ''} needs a terminal or runs forever")
+        if sub == "machine" and a[1:2] == ["ssh"] and len([x for x in a[2:] if not x.startswith("-")]) < 2:
+            raise DockerError("podman machine ssh <machine> <command>: an interactive ssh needs a terminal")
+        if any(x.startswith("--showsecret") for x in a):
+            raise DockerError("dbxa does not show secrets (--showsecret)")
+        if sub in ("run", "create") or (sub == "container" and a[1:2] in (["run"], ["create"])):
+            k = 1 if sub != "container" else 2
+            opts, rest = _split_opts(a[k:], RUN_VAL)
+            if rest:
+                a = a[:k] + opts + [qualify(rest[0])] + rest[1:]
+        if sub == "pull" or (sub == "image" and a[1:2] == ["pull"]):
+            a = [qualify(x) if not x.startswith("-") and i >= (1 if sub == "pull" else 2) else x
+                 for i, x in enumerate(a)]
+        if sub == "logs" or (sub == "container" and a[1:2] == ["logs"]):
+            for i, x in enumerate(a[:-1]):
+                if x == "-n" and a[i + 1].isdigit():
+                    a[i] = "--tail"
     tabular = {"ps", "images", "stats"} | ({"ls", "list", "ps"} if sub in GROUPS else set())
     is_tab = sub in ("ps", "images", "stats") or (sub in GROUPS and len(a) > 1 and a[1] in tabular)
     if is_tab and not any(x == "--format" or x.startswith("--format=") for x in a):
         a += ["--format", "{{json .}}"]
-    if sub == "stats" or (sub == "container" and len(a) > 1 and a[1] == "stats"):
+    if sub == "stats" or (sub in ("container", "pod") and len(a) > 1 and a[1] == "stats"):
         if "--no-stream" not in a:
             a.insert(1 if sub == "stats" else 2, "--no-stream")
-    if sub == "logs" or (sub in ("container", "compose") and len(a) > 1 and a[1] == "logs"):
+    if sub == "logs" or (sub in ("container", "compose", "pod") and len(a) > 1 and a[1] == "logs"):
         if any(x in ("-f", "--follow") for x in a):
             raise DockerError("logs -f follows forever: use --tail / --since")
-        if not any(x in ("--tail", "-n", "--since") or x.startswith(("--tail=", "--since=")) for x in a):
+        if not any(x in ("--tail", "--since") or (x == "-n" and not podman) or x.startswith(("--tail=", "--since="))
+                   for x in a):
             a.insert(len(a) - 1, "--tail")
             a.insert(len(a) - 1, "300")
     if sub == "events" or (sub == "system" and len(a) > 1 and a[1] == "events"):
@@ -526,6 +830,20 @@ def fingerprint(args: List[str]) -> str:
     return " ".join(x for x in args[:3] if not x.startswith("-"))
 
 
+def cell(key: str, v):
+    """A JSON value of a docker / podman listing as a cell: podman gives lists (Names, Ports) and epoch times."""
+    if isinstance(v, list):
+        if v and all(isinstance(x, dict) for x in v) and key == "Ports":
+            return " ".join(f"{(x.get('host_ip') or '') + ':' if x.get('host_ip') else ''}{x.get('host_port')}→"
+                            f"{x.get('container_port')}/{x.get('protocol') or 'tcp'}" for x in v)
+        return ", ".join(str(x) for x in v)
+    if isinstance(v, dict):
+        return json.dumps(v)[:400]
+    if key in ("StartedAt", "ExitedAt", "CreatedAt") and isinstance(v, (int, float)) and v > 0:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(v))
+    return v
+
+
 def shape(args: List[str], rc: int, out: str, err: str, ms: float) -> dict:
     """A docker command's output as a DATA result: rows (JSON lines), logs, documents (inspect) or text."""
     if rc != 0:
@@ -544,8 +862,11 @@ def shape(args: List[str], rc: int, out: str, err: str, ms: float) -> dict:
             first = ["Names", "Name", "Image", "Repository", "Tag", "State", "Status", "CPUPerc", "MemUsage",
                      "MemPerc", "Ports", "RunningFor", "Size", "Driver", "Mountpoint"]
             keys = [k for k in first if k in recs[0]] + [k for k in recs[0] if k not in first and k not in (
-                "Labels", "Command", "ID", "Mounts", "Networks", "LocalVolumes", "CreatedAt", "Platform")]
-            res = db.rows_result(keys, [], [[r.get(k) for k in keys] for r in recs], 5000, ms)
+                "Labels", "Command", "ID", "Mounts", "Networks", "LocalVolumes", "CreatedAt", "Platform",
+                # podman's ps / images
+                "Id", "ImageID", "Namespaces", "Pid", "AutoRemove", "Exited", "ExitedAt", "IsInfra", "CIDFile",
+                "ExposedPorts", "Created", "History", "Digest", "Digests", "Arch", "Os", "Containers")]
+            res = db.rows_result(keys, [], [[cell(k, r.get(k)) for k in keys] for r in recs], 5000, ms)
             return res
     if sub == "logs" or (sub in ("container", "compose") and sub2 == "logs"):
         return {"kind": "logs", "lines": (out.splitlines())[-3000:], "target": args[-1], "ms": round(ms, 1)}
@@ -932,21 +1253,21 @@ def restore_plan(rec: dict, cfg: dict, engine: str, container: str, target: str)
 
 # ---------------------------------------------------------------- new database containers
 PROVISION = {
-    "postgres": {"image": "postgres:{v}-alpine", "v": "18", "port": 5432,
+    "postgres": {"image": "docker.io/library/postgres:{v}-alpine", "v": "18", "port": 5432,
                  "data": lambda v: "/var/lib/postgresql" if str(v).split(".")[0].isdigit() and
                  int(str(v).split(".")[0]) >= 18 else "/var/lib/postgresql/data",
                  "env": lambda pw: {"POSTGRES_USER": "dbxa", "POSTGRES_PASSWORD": pw, "POSTGRES_DB": "app"},
                  "health": "pg_isready -U dbxa -d app"},
-    "redis": {"image": "redis:{v}-alpine", "v": "7", "port": 6379, "data": lambda v: "/data", "env": lambda pw: {},
+    "redis": {"image": "docker.io/library/redis:{v}-alpine", "v": "7", "port": 6379, "data": lambda v: "/data", "env": lambda pw: {},
               "cmd": lambda pw: ["redis-server", "--appendonly", "yes", "--requirepass", pw],
               "health": "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping", "env_extra": "REDIS_PASSWORD"},
-    "mongodb": {"image": "mongo:{v}", "v": "7", "port": 27017, "data": lambda v: "/data/db",
+    "mongodb": {"image": "docker.io/library/mongo:{v}", "v": "7", "port": 27017, "data": lambda v: "/data/db",
                 "env": lambda pw: {"MONGO_INITDB_ROOT_USERNAME": "dbxa", "MONGO_INITDB_ROOT_PASSWORD": pw}},
-    "memgraph": {"image": "memgraph/memgraph:{v}", "v": "latest", "port": 7687, "data": lambda v: "/var/lib/memgraph",
+    "memgraph": {"image": "docker.io/memgraph/memgraph:{v}", "v": "latest", "port": 7687, "data": lambda v: "/var/lib/memgraph",
                  "env": lambda pw: {}},
-    "neo4j": {"image": "neo4j:{v}", "v": "5", "port": 7687, "data": lambda v: "/data",
+    "neo4j": {"image": "docker.io/library/neo4j:{v}", "v": "5", "port": 7687, "data": lambda v: "/data",
               "env": lambda pw: {"NEO4J_AUTH": f"neo4j/{pw}"}},
-    "clickhouse": {"image": "clickhouse/clickhouse-server:{v}", "v": "latest", "port": 8123,
+    "clickhouse": {"image": "docker.io/clickhouse/clickhouse-server:{v}", "v": "latest", "port": 8123,
                    "data": lambda v: "/var/lib/clickhouse",
                    "env": lambda pw: {"CLICKHOUSE_USER": "dbxa", "CLICKHOUSE_PASSWORD": pw, "CLICKHOUSE_DB": "app",
                                       "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"}},
@@ -995,7 +1316,7 @@ class Ops:
         self.agent = agent
         self.mem = agent.mem
         self.args = agent.args
-        self.docker = Docker(getattr(self.args, "docker", "docker") or "docker")
+        self.docker = Docker(getattr(self.args, "docker", "auto") or "auto")
         self.lock = threading.RLock()
         self.snap: dict = {"ts": None, "containers": {}, "stats": {}, "pings": {}, "logs": {}, "links": {}}
         self.series: Dict[Tuple[str, str], collections.deque] = collections.defaultdict(
@@ -1013,6 +1334,8 @@ class Ops:
         self.wake = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.busy_backup: set = set()
+        self.health_seen: Dict[str, str] = {}   # container -> the last health event audited (podman sends each check)
+        self.health_own: set = set()            # podman containers whose checks dbxa runs (no systemd timer)
         self.on_change: Callable = lambda: None
         self.on_alert: Callable = lambda text, c=None: None
 
@@ -1108,9 +1431,12 @@ class Ops:
                                                     for x in incs[-5:]))
         if not lines:
             return ""
-        d = self.snap.get("docker") or {}
-        head = f"[HOST] database containers on this machine (docker {d.get('version') or self.docker.version or '?'}" \
+        head = f"[HOST] database containers on this machine ({self.docker.desc()}" \
                + (f", seen {when(self.snap.get('ts'))}" if self.snap.get("ts") else "") + ")"
+        if self.docker.name == "podman":
+            lines += [f" podman: {x}" for x in self.docker.notes] + [
+                " podman: the docker action runs podman (docker's subcommands, plus pod, kube, generate, healthcheck, "
+                "quadlet, machine); give images with their registry (docker.io/library/postgres:17)"]
         return head + "\n" + "\n".join(lines)
 
     # ----- the monitor
@@ -1174,16 +1500,19 @@ class Ops:
             hits = scan_logs(lines)
             errs = [ln for ln in lines if log_level(ln) == "err"]
             logscan[c["name"]] = {"lines": len(lines), "errors": len(errs), "hits": hits, "last_err": errs[-8:]}
-        # docker events → audit
+        # the engine's events → audit (a health event only when the health changed: podman sends every check)
         if dock_ok:
             try:
                 for ev in self.docker.events(self.events_since, now):
                     attrs = (ev.get("Actor") or {}).get("Attributes") or {}
                     name = attrs.get("name") or ""
                     act = str(ev.get("Action") or ev.get("status") or "")
-                    if name in watched and not act.startswith(("exec_", "top", "attach", "resize", "copy",
-                                                               "archive-path", "extract-to-dir")):
-                        self.mem.audit(who="docker", op="event", target=name, text=f"{act}" + (
+                    if act.startswith("health_status"):
+                        if self.health_seen.get(name) == act:
+                            continue
+                        self.health_seen[name] = act
+                    if name in watched and act.split("_")[0].split(":")[0] not in QUIET_EVENTS:
+                        self.mem.audit(who=self.docker.name, op="event", target=name, text=f"{act}" + (
                             f" exitCode={attrs['exitCode']}" if attrs.get("exitCode") else ""), level="info", ok=True,
                             ts=utc_now(float(ev.get("time") or now)))
             except DockerError:
@@ -1192,7 +1521,9 @@ class Ops:
         with self.lock:
             self.snap = {"ts": utc_now(), "containers": {c["name"]: c for c in cs}, "stats": stats, "pings": pings,
                          "logs": logscan, "links": links, "watched": sorted(watched),
-                         "docker": {"ok": dock_ok, "version": self.docker.version, "error": self.docker.error}}
+                         "docker": {"ok": dock_ok, "version": self.docker.version, "error": self.docker.error,
+                                    "engine": self.docker.name, "desc": self.docker.desc(),
+                                    "notes": list(self.docker.notes)}}
         for name in watched:
             s = stats.get(name) or {}
             self.series[(name, "cpu")].append(s.get("cpu") or 0.0)
@@ -1204,6 +1535,8 @@ class Ops:
                                          for n, c in self.snap["containers"].items() if n in watched},
                           "pings": {k: (v.get("ms") if v.get("ok") else None) for k, v in pings.items()}})
         self.docker_schema(cs)
+        if dock_ok and self.docker.name == "podman":
+            self.podman_health(cs, watched)
         # rules → incidents; clear what recovered
         for sig in self.signals(prev, self.snap):
             self.raise_signal(sig)
@@ -1239,10 +1572,35 @@ class Ops:
                     pass
             return {"ok": False, "ms": None, "error": line1(e, 200), "fails": int(old.get("fails") or 0) + 1}
 
+    def podman_health(self, cs: List[dict], watched: set):
+        """podman runs a container's health check from a systemd timer; with no systemd (WSL, a container, no user
+        session) the checks never run and the health stays 'starting' or old: dbxa runs an overdue one itself."""
+        now = time.time()
+        for c in cs:
+            if not c["running"] or not c.get("health_every") or c["name"] not in watched:
+                continue
+            last = iso_epoch(c.get("health_last")) or iso_epoch(c.get("started"))
+            if not last or now - last < max(3 * c["health_every"], 2 * (self.interval() or 30), 20):
+                continue
+            try:
+                rc, out, err = self.docker._run(["healthcheck", "run", c["name"]], timeout=60)
+            except DockerError as e:
+                rc, out, err = 1, "", str(e)
+            res = (out or err).strip() or ("healthy" if rc == 0 else f"exit {rc}")
+            if c["name"] not in self.health_own:
+                self.health_own.add(c["name"])
+                self.say(f"   ♥ {c['name']}: podman did not run its health check for {age(utc_now(last))} "
+                         f"(no systemd timer?): dbxa runs it at each look → {clip(res, 60)}", "dim", None)
+                self.mem.audit(who="monitor", op="podman", target=c["name"], text=f"podman healthcheck run "
+                               f"{c['name']} (its timer did not run it)", level="read", approval="policy", ok=rc == 0,
+                               error="" if rc == 0 else line1(res, 200))
+            c["health"] = "healthy" if rc == 0 else ("unhealthy" if rc == 1 and "unhealthy" in res else c["health"])
+
     def docker_schema(self, cs: List[dict]):
         """Containers as a pseudo-schema 'docker' (pins, describe and facts work on them as on tables)."""
         nodes = [{"id": "docker", "parent": None, "kind": "conn", "name": "docker", "path": "docker",
-                  "detail": f"docker {self.docker.version} · {len(cs)} containers", "meta": {"engine": "docker"}}]
+                  "detail": f"{self.docker.desc()} · {len(cs)} containers",
+                  "meta": {"engine": "docker", "cli": self.docker.name}}]
         for c in cs:
             if not c["engine"] and c["name"] not in (self.snap.get("links") or {}).values():
                 continue
@@ -1372,12 +1730,12 @@ class Ops:
                                             ("ports", ports_text(cobj)),
                                             ("volumes", ", ".join(vol_name(m) for m in cobj["mounts"])))]
                 agent.keep(n, db.rows_result(["item", "value"], ["text", "text"], rows, 100, 0.0), "docker",
-                           f"docker inspect {ct}", "evidence: state", "monitor")
+                           f"{self.docker.name} inspect {ct}", "evidence: state", "monitor")
             try:
                 t0 = time.time()
                 lines = self.docker.logs(ct, tail=150)
                 agent.keep(n, {"kind": "logs", "lines": lines, "target": ct, "ms": round((time.time() - t0) * 1000, 1)},
-                           "docker", f"docker logs --tail 150 {ct}", "evidence: logs", "monitor")
+                           "docker", f"{self.docker.name} logs --tail 150 {ct}", "evidence: logs", "monitor")
             except DockerError as e:
                 self.say(f"   (logs: {e})", "dim", n)
         if sig.get("lines"):
@@ -1459,19 +1817,19 @@ class Ops:
                 ok = rc == 0
             except DockerError as e:
                 ok, err = False, str(e)
-            self.mem.audit(who="monitor", op="docker", target=ct, text=f"docker start {ct} (--auto-restart)",
+            self.mem.audit(who="monitor", op="docker", target=ct, text=f"{self.docker.name} start {ct} (--auto-restart)",
                            level="write", approval="policy", ok=ok, error="" if ok else line1(err, 200))
-            self.mem.incident_event(inc["id"], f"auto-restart: docker start {ct} → {'ok' if ok else err}", "action",
-                                    "monitor")
+            self.mem.incident_event(inc["id"], f"auto-restart: {self.docker.name} start {ct} → {'ok' if ok else err}",
+                                    "action", "monitor")
             self.say(f"   ↻ i{inc['id']}: started {ct} again (--auto-restart): {'ok' if ok else line1(err, 120)}",
                      "warn" if ok else "err", inc.get("context"))
 
     # ----- the agent's actions
     def run_docker(self, n: Optional[int], cmd, by: str, approve: bool = True, cancel: bool = True,
                    what: str = "") -> dict:
-        args = prepare(docker_args(cmd))
+        args = prepare(docker_args(cmd), podman=self.docker.name == "podman")
         level, why = classify(args)
-        text = mask_cmd("docker " + shlex.join(args))
+        text = mask_cmd(f"{self.docker.name} " + shlex.join(args))
         if approve or level == "danger":
             if not self.agent.allowed("docker", level, why, text, n, what or "docker", cancel, fp=fingerprint(args)):
                 self.mem.audit(who=by, c=n, op="docker", target=self.target_in(args), text=text, level=level,
@@ -1483,17 +1841,21 @@ class Ops:
                 if x in (self.snap.get("containers") or {}):
                     self.expected[x] = time.time() + 300
         t0 = time.time()
-        try:
-            rc, out, err = self.docker._run(args, timeout=float(getattr(self.args, "docker_timeout", 300) or 300))
+        is_logs = args[0] == "logs" or args[1:2] == ["logs"]
+        try:   # logs: the container's stderr too (postgres, redis … log there)
+            rc, out, err = self.docker._run(args, timeout=float(getattr(self.args, "docker_timeout", 300) or 300),
+                                            merge=is_logs)
         except DockerError as e:
             rc, out, err = 1, "", str(e)
         ms = (time.time() - t0) * 1000
+        if self.docker.name == "podman" and rc == 0 and is_logs:
+            out = "\n".join(log_utc(ln) for ln in out.splitlines())   # podman's local times → UTC, as docker's
         res = shape(args, rc, out, err, ms)
         self.mem.audit(who=by, c=n, op="docker", target=self.target_in(args), text=text, level=level,
                        approval=self.agent.approval(), ok=rc == 0, ms=round(ms, 1),
                        error="" if rc == 0 else line1(err or out, 300))
         sub = args[1] if args[0] == "container" and len(args) > 1 else args[0]
-        res = self.agent.keep(n, res, "docker", text, what or f"docker {sub}", by)
+        res = self.agent.keep(n, res, "docker", text, what or f"{self.docker.name} {sub}", by)
         if level != "read":
             self.wake.set()
         return res
@@ -1521,10 +1883,11 @@ class Ops:
                 rx = re.compile(re.escape(grep), re.I)
             lines = [ln for ln in lines if rx.search(ln)]
         res = {"kind": "logs", "lines": lines, "target": ct, "grep": grep, "ms": round((time.time() - t0) * 1000, 1)}
-        self.mem.audit(who=by, c=n, op="logs", target=ct, text=f"docker logs {ct} --tail {tail}" +
+        self.mem.audit(who=by, c=n, op="logs", target=ct, text=f"{self.docker.name} logs {ct} --tail {tail}" +
                        (f" --since {since}" if since else "") + (f" | grep {grep}" if grep else ""), level="read",
                        ok=True, rows=len(lines))
-        return self.agent.keep(n, res, "docker", f"docker logs --tail {tail} {ct}" + (f" | grep {grep}" if grep else ""),
+        return self.agent.keep(n, res, "docker", f"{self.docker.name} logs --tail {tail} {ct}" +
+                               (f" | grep {grep}" if grep else ""),
                                f"logs {ct}", by)
 
     def status_rows(self) -> dict:
@@ -1552,7 +1915,7 @@ class Ops:
         incs = self.mem.incidents(("open", "investigating", "mitigated"))
         note = f"monitor {when(snap.get('ts'))}" if snap.get("ts") else "the monitor has not run yet"
         if not (snap.get("docker") or {}).get("ok", self.docker.ok):
-            note += f" · docker: {self.docker.error or 'not available'}"
+            note += f" · {self.docker.name}: {self.docker.error or 'not available'}"
         if incs:
             note += " · incidents: " + "; ".join(f"i{x['id']} sev{x['sev']} {x['status']} {clip(x['title'], 60)}"
                                                 for x in incs[:5])
@@ -1741,8 +2104,15 @@ class Ops:
         if n:
             self.mem.fact(f"provisioned {plan['image']} as container {name} on 127.0.0.1:{port} (connection {name}, "
                           f"volume dbxa-{name}-data)", "change", n=n, conn=name)
+        after = ""
+        rs = self.docker.facts.get("restart_service")
+        if self.docker.name == "podman" and rs and rs != "enabled":
+            after = (f" · podman: --restart covers its exits; after a reboot it comes back only with systemctl "
+                     f"{'--user ' if self.docker.facts.get('rootless') else ''}enable podman-restart.service")
+            if self.docker.facts.get("linger") == "no":
+                after += " and loginctl enable-linger (rootless, linger off: it stops at logout)"
         return (f"container {name} ({plan['image']}) on 127.0.0.1:{port}, connection {name} added"
-                + ("" if ok else f" — not answering yet: {err}"))
+                + ("" if ok else f" — not answering yet: {err}") + after)
 
     def incident_act(self, n: int, a: dict) -> str:
         mem = self.mem
@@ -1799,11 +2169,7 @@ def parse_every(v) -> float:
 
 
 def iso_ts(s) -> float:
-    import calendar
-    try:
-        return float(calendar.timegm(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S")))
-    except ValueError:
-        return 0.0
+    return iso_epoch(s)
 
 
 def spark(xs) -> str:
