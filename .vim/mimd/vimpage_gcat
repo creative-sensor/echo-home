@@ -1,0 +1,138 @@
+"-------- [GCAT] a git operator: status · branches · plans · conflicts · undo at the git level · GitHub --------
+" gcat runs git (and gh) for you and for the local LLM, one JSON action per turn. It starts by itself — in the
+" background, no tab, no focus taken — when Neovim starts in a git work tree (g:gcat_autostart; headless Neovim
+" never), watches the repository (changes made outside gcat land in its op log too) and opens its tab on gcatk.
+" The current branch is the CONTEXT: each branch has its own console and card (purpose, PR, notes, requests); a
+" switch changes the context and is kept in the TRAIL (BRANCHES shows it, recall uses it).
+" Safety first: every change gcat makes or sees is SNAPSHOTTED (refs, HEAD, index, work tree incl. untracked files,
+" stashes; kept in a side object store, nothing added to your repository) and goes in the OP LOG; U undoes at the
+" git level — branches, index and files go back to before the op, even a rebase, a reset --hard, a deleted branch
+" or a dropped stash (R redoes). Before the first change of each UTC day, .git is copied whole to
+" ~/tmp/dotgit/<repo>.<YYYY-MM-DD> (--backup-dir; 14 days kept, the 3 latest always). A chain of changes (rebase,
+" merge, pull, cleanup, squash, a switch with local changes, a PR merge …) is a PLAN: each step with why and risk,
+" checked before it runs (conflicts predicted with merge-tree, refs missing, a dirty tree, force pushes, unmerged
+" deletes); you run it all, step by step, edit it or drop it, and U undoes all it did. A step that stops (conflicts)
+" pauses the plan: resolve in STATUS / MAP (ours / theirs / both / edit), then c continues.
+" Reads run at once; a change asks y / n / a (a: this kind of change, in this repository); a dangerous one (reset
+" --hard, push --force, branch -D, clean, filter-repo …) asks every time. What you run yourself (!<git args>, the
+" pane keys) is not asked, but it is snapshotted and undoable the same way.
+" Where things are: ===l / L locates a commit (in main? merged by which merge, how far from main's tip, which
+" branches have it, the first tag, its PR), a file (touched here, on main since the fork, deleted, renamed, its
+" history), a branch (fork point, ↑ only here, ↓ new on main, predicted conflicts) or words (-S text: the pickaxe).
+" GitHub: the GITHUB pane (this branch's PR with checks and review, open PRs, issues, Actions runs) through the gh
+" CLI with the credential you set: T / ===gh token (kept in ~/echo-home/memory/gcat/github.yaml, mode 600; never
+" logged or shown), else GH_TOKEN / GITHUB_TOKEN, else gh's own login (! gh auth login in a terminal).
+" Learning: gcat learns each repository it touches (main branch, remotes, commit style, merge style, hot files, CI,
+" hooks, layout …), keeps lessons (conflicts that came back, failed steps) and recalls them across repositories
+" (BM25 over every repository's knowledge, cards, plans; Memgraph optional: labels :Gcat…, space gcat).
+" Memory: ~/echo-home/memory/gcat (state.yaml · github.yaml · journal.jsonl → Memgraph · repos/<name>-<hash>/
+"         repo.yaml, knowledge.yaml, ops.jsonl, snaps/, snap.git (snapshot objects), plans/p<n>.yaml, backups.jsonl,
+"         trail.jsonl, branches/<branch>/card.yaml, console.jsonl, trace.jsonl)
+" Code: ~/echo-home/.vim/mimd/gcat — gcat.lua · gcat.py (panes, commands) · gcat_agent.py (the LLM loop, plans,
+"       conflicts) · gcat_ops.py (snapshots, op log, undo / redo, backups, the watcher) · gcat_git.py (git: status,
+"       branches, map, locate, search, predictions) · gcat_gh.py (gh) · gcat_core.py (memory, learning, recall) ·
+"       gcat_graph.py · gcat_llm.py · gcat_iface.py
+let g:gcat_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
+let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
+"let g:gcat_args = ['--port', 'gml8']                                   " the LLM gml8 provides (its bus), else LMSH_PORT
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--turns', '12']        " turns per request (8)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']           " no LLM thinking (faster turns)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '-y']                   " changes without asking (danger still asks)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-memgraph']        " the journal only
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--backup-dir', '~/bk/dotgit']  " .git copies there (~/tmp/dotgit)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--backup-keep', '30']  " days of .git copies (14; 0: all)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--stale-days', '30']   " a branch untouched this long is STALE (60)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--gh-every', '60']     " seconds between GitHub looks (180)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--ops-shown', '20']    " op log lines in STATUS (12)
+"let g:gcat_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--console-lines', '5000'] " console lines loaded (2000)
+"let g:gcat_autostart = 0                " do not start with Neovim in a git work tree (gcat1 starts it)
+"let g:gcat_bottom_height = 0.3          " GCAT / LLM / IFACE row: rows, or a fraction of the screen
+"let g:gcat_status_width = 0.3           " STATUS's share of the top row
+"let g:gcat_branches_width = 0.27        " BRANCHES (over GITHUB)'s share; MAP (over PLAN) takes the rest
+"let g:gcat_github_height = 0.42         " GITHUB: rows or a fraction of the right column
+"let g:gcat_plan_height = 0.45           " PLAN: rows or a fraction (default: its lines, ≤ 45%)
+"let g:gcat_commit_height = 9            " the COMMIT editor under STATUS
+"let g:gcat_toggle_key = '<M-g>'         " go to the gcat tab / back, from normal, insert and terminal mode
+
+function! GcatLoad()
+  if luaeval('package.loaded.gcat == nil')
+    let g:gcat_no_autostart = 1
+    silent source ~/echo-home/.vim/mimd/gcat/gcat.lua
+    unlet g:gcat_no_autostart
+  endif
+endfunction
+
+map gcat1 : silent source ~/echo-home/.vim/mimd/gcat/gcat.lua<CR>
+map gcatk : call GcatLoad()<CR>:GcatToggle<CR>
+map gcatl : call GcatLoad()<CR>:GcatLocate<CR>
+map gcatc : call GcatLoad()<CR>:GcatCommit<CR>
+map gcatp : call GcatLoad()<CR>:GcatPlan<CR>
+map gcatu : call GcatLoad()<CR>:GcatUndo<CR>
+map gcatx : call GcatLoad()<CR>:GcatStop<CR>
+map gcatj : call GcatLoad()<CR>:InetJoin gcat<CR>
+map gcatJ : InetLeave gcat<CR>
+map gcatq : GcatQuit<CR>
+
+" startup: in a git work tree, gcat starts in the background once a UI is there (UIEnter: headless Neovim never)
+function! GcatAutostart()
+  if !get(g:, 'gcat_autostart', 1) || empty(nvim_list_uis()) | return | endif
+  if empty(finddir('.git', fnameescape(getcwd()) . ';')) && empty(findfile('.git', fnameescape(getcwd()) . ';'))
+    return
+  endif
+  call GcatLoad()
+  lua if package.loaded.gcat then package.loaded.gcat.autostart() end
+endfunction
+
+if has('nvim-0.10')
+  augroup gcat_autostart
+    autocmd!
+    autocmd UIEnter * ++once call GcatAutostart()
+  augroup END
+endif
+
+"HELP:
+"- gcat starts by itself when Neovim starts in a git work tree (in the background: it watches and logs; nothing runs
+"  without you). gcatk: its tab / back · gcat1: start it (and open the tab) where it did not start · gcatl: locate ·
+"  gcatc: the COMMIT editor · gcatp: the PLAN pane · gcatu: undo the last change · gcatx: stop after this turn ·
+"  gcatq stops gcat.
+"- The tab: STATUS (the branch, ⇅ its upstream ↑↓, main ↑↓, the operation in progress, ⚔ CONFLICTS, STAGED,
+"  NOT STAGED, UNTRACKED with chips MOD / ADD / DEL / REN / NEW +lines −lines, STASHES (≡ the ones gcat left on this
+"  branch), the OP LOG: #k ✔/✘ what ran, by whom (YOU / PLAN / GCAT / EXTERNAL / UNDO), undone ones dimmed) · MAP
+"  (where things are; <BS> back) · PLAN (opens with a plan) · BRANCHES (▶ HERE · TRAIL (where you were) · MAIN ·
+"  LOCAL grouped by prefix ▸ feat/ … · ↑ ahead ↓ behind main · MERGED · GONE (its remote branch was deleted) · STALE ·
+"  ⇅ out of sync · REMOTE ONLY · TAGS) · GITHUB · GCAT (the branch's console: requests, git runs, answers; the input
+"  is the last line) · LLM (each call streamed, thinking dimmed) · IFACE (only while joined).
+"- Type a request ("rebase on main and push", "where is the login fix?", "clean up merged branches", "why does this
+"  conflict?"): gcat reads at once, asks before a change, and proposes a PLAN for any chain. When it asks (❓, pink
+"  chip) the next line is the answer: y / n / a for a change, y / s / n for a plan (all · one step · no).
+"- Commands in GCAT: !<git args> run git yourself · !gh <args> · ===u [k] undo (to before op k) · ===redo · ===ops ·
+"  ===op k · ===l <q> locate · ===t the trail · ===sw <b> switch · ===nb <name> [from] · ===del <b> · ===rb <onto> ·
+"  ===mg <src> · ===pull · ===push · ===sq [msg] squash · ===clean · ===main update main · ===p / ===pa / ===ps /
+"  ===pc / ===pk / ===px / ===pu / ===pn the plan · ===cm draft a commit message · ===gh [args] · ===gh token ·
+"  ===know · ===k learn again · ===note <text> · ===rc <words> recall · ===bk backups (===bk now) · ===repo [path] ·
+"  ===y auto-approve on/off · ===T thinking on/off · ===m Memgraph sync · ===x stop · ===h help · ===nj / ===nl /
+"  ===ns / ===nw the network.
+"- STATUS: s stage (a section's header: all) · u unstage · S stage everything · x discard (asks; U brings it back;
+"  on a stash: drop) · <CR> / = diff in MAP (a ⚔ file: the conflicts view, an op: what it did, a stash: its diff) ·
+"  c commit · C amend · gc draft the message with the LLM · z stash · Z pop (the stash under the cursor) ·
+"  o / t / b ours / theirs / both on a ⚔ file · a mark it resolved · e edit the file · U undo (on an op line: back to
+"  before it) · R redo · f fetch · F pull · P push · L locate.
+"- MAP: <CR> follows the line (a commit: where it is · a file: its story · a diff hunk: the file at that line) ·
+"  <BS> / - back · gm the branch map · ]] [[ next / previous section · y yank the sha / path · o open the file ·
+"  e edit · in the conflicts view o / t / b / a resolve.
+"- BRANCHES: <CR> switch (local changes: stashed with the branch, popped when you come back; a remote branch: a
+"  tracking branch) · n new branch from the line · D delete (a plan: checks merged / pushed first) · m merge it into
+"  here · r rebase here onto it · L its map · o / za fold · / filter · C clean up merged / gone branches · v its
+"  console (. comes back).
+"- PLAN: a run all · s one step · c continue (after conflicts or a manual step) · k skip the step · x abort (a
+"  proposed plan: drop it) · e edit the steps (one per line, :w saves) · d drop the step · U undo all the plan did ·
+"  <CR> on another plan: show it · gp closes / opens the pane.
+"- GITHUB: <CR> a PR in MAP (checks, review, files) / the link · c check the PR out · m merge it (squash / merge /
+"  rebase: a plan) · R rerun a failed Actions run · o the browser · p a new PR for this branch · T the token ·
+"  r look again.
+"- Everywhere in the tab: <Tab>/<S-Tab> panes · q back to your tab · i input · <C-c> stop after this turn · ? help ·
+"  gp PLAN · c / C / gc COMMIT · U undo · R redo · L locate · f / F / P fetch / pull / push.
+"- From anywhere: :GcatAsk <text> · :GcatLocate [q] · :GcatUndo [k] · :GcatRedo · :GcatCommit[!] · :GcatPlan ·
+"  :GcatStop · :GcatRepo [path] · :GcatQuit. Neovim's :cd to another repository moves gcat there.
+"- The network: gcatj joins as @gcat (:InetJoin gcat [name] [purpose…]), gcatJ leaves. Others may ask what it knows
+"  about a repository or steer it; a message never runs a change by itself.
