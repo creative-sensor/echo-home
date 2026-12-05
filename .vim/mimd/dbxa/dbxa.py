@@ -638,7 +638,8 @@ class Shell:
             d.add(("connection ", "DbxaLabel"), (c["conn"], "DbxaConnName"),
                   (f"  {st.get('engine') or ''} {st.get('version') or ''}".rstrip(), "DbxaDim"),
                   (f"  {str(st.get('status')).upper()}" if st.get("status") not in (None, "up") else "",
-                   "DbxaErr" if st.get("status") == "down" else "DbxaWarn"))
+                   "DbxaErr" if st.get("status") == "down" else "DbxaWarn"),
+                  (f"  · {c['conn_why']}" if c.get("conn_why") else "", "DbxaDim"))
         if c.get("tail") and mem.exists(c["tail"]):
             tc = mem.card(c["tail"])
             d.add(("tail ", "DbxaLabel"), (f"c{c['tail']} ", "DbxaCtxN"), clip(tc.get("title"), 100),
@@ -1140,10 +1141,11 @@ class Shell:
             if rest not in self.conns:
                 return self.say(f"===u <conn>: one of {', '.join(self.conns) or '(none: ===a)'}", "DbxaWarn",
                                 c=here)
-            mem.update(here, lambda cc: cc.__setitem__("conn", rest))
-            mem.ensure_conn(rest)
-            mem.graph.edge(mem.cg(here), "IN", mem.conn_gid(rest))
-            return self.say(f"c{here} works on {a.conn_line(rest)}", "DbxaMove", c=here)
+            same = mem.card(here).get("conn") == rest
+            a.set_conn(here, rest, "picked with ===u", by="you")   # it stays until a request names another one
+            if same:
+                self.say(f"c{here} works on {a.conn_line(rest)}", "DbxaMove", c=here)
+            return
         if head == "===o":
             echo(here)
             if here and rest:

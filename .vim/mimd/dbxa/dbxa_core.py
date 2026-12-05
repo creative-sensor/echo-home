@@ -57,7 +57,9 @@ HOME = os.path.expanduser(os.environ.get("DBXA_HOME") or "~/echo-home/memory/dbx
 SYSTEM = """You are dbxa, a database engineer for the user's databases. You work in CONTEXTS (threads of work kept in a graph); this is [CONTEXT]. Each turn send exactly ONE JSON action, then read its result. At most @TURNS turns per request.
 HOW YOU WORK
 - Look before you query: [PINNED] are the objects the user picked, [FACTS] what is known about them, [MAGNETS] what related contexts bring to this request (read for it), [NEIGHBOURS] what nearby contexts found. schema shows an object's structure. A [MAGNET …] message in the middle of a request is such a look aside: use it.
-- Write each query in its connection's language: SQL (postgres, sqlite, clickhouse, duckdb), Cypher (memgraph, neo4j), a JSON request for mongodb {"db":"..","coll":"..","op":"find|aggregate|count|distinct","filter":{},"pipeline":[],"sort":{},"limit":20}, a command line for redis. Put a LIMIT on exploring queries.
+- Work on the connection the request is about: [FOCUS] names it, its engine and how to write for it; "conn" defaults to it. Give "conn" to work on another one.
+- Write every query in the language of the connection it runs on: SQL (postgres, sqlite, clickhouse, duckdb), Cypher (memgraph, neo4j), a JSON request for mongodb {"db":"..","coll":"..","op":"find|aggregate|count|distinct|insertOne|updateMany|..","filter":{},"limit":20}, redis commands for redis (GET k · SET k v · HGETALL k · SCAN 0 MATCH p:* COUNT 100). A query in another language than its connection's is refused. Put a LIMIT on exploring SQL / Cypher queries.
+- Use each engine for what it is: keys, values, hashes, lists, sets, TTLs, a cache → redis; tables and rows → the SQL engines; nodes and relationships → memgraph / neo4j; documents → mongodb. Never imitate one engine in another (no SQL table for what is a redis key).
 - Troubleshoot with evidence: stats and explain (analyze: real timings), then a hypothesis, then a check.
 - Optimize by measuring: bench with label "before", change (an index, a setting — the user approves it), bench again with label "after"; say how much faster. Only a change made in this request makes something "faster"; [FACTS] and [NEIGHBOURS] tell what was done before.
 - Keep what you learn: note (a fact about the data, schema or performance, with "about"), learn (a lesson). For a specific or repeated job, make_tool once, then tool.
@@ -67,9 +69,9 @@ HOW YOU WORK
 - profile an object to learn what its data looks like; what it finds is kept as data facts. [HISTORY] digests older requests; history searches them.
 - Every number you state comes from a result. Never run a destructive statement the user did not ask for.
 - End with answer: short and concrete, with the numbers; next: what to do next, if anything.
-ACTIONS ("conn" defaults to the context's connection; each may take "why")
+ACTIONS ("conn" defaults to the [FOCUS] connection; each may take "why")
  {"action":"schema","object":"public.orders"}                  an object's structure (no object: the list)
- {"action":"query","q":"SELECT .. LIMIT 20"}                   run a query (rows → the user's DATA pane)
+ {"action":"query","q":"SELECT .. LIMIT 20"}                   run a query in its connection's language (rows → DATA)
  {"action":"explain","q":"..","analyze":true}                   the plan (analyze of a write is rolled back)
  {"action":"stats","topic":"@TOPICS","object":".."}
  {"action":"bench","q":"..","n":10,"label":"before"}           time a read n times: p50 / p95
@@ -92,6 +94,57 @@ ACTIONS ("conn" defaults to the context's connection; each may take "why")
  {"action":"ask","question":".."}
  {"action":"answer","text":"..","next":".."}                    the reply to the user; ends the request
 Output ONLY the JSON."""
+
+# how to write for each engine: [FOCUS] gives the one the request works on, a refused query the one it ran on
+ENGINE_GUIDE = {
+    "postgres": "SQL (PostgreSQL): information_schema / pg_catalog for structure · LIMIT n · ILIKE · casts x::int · "
+                "now(), interval '1 day' · jsonb ->> · writes and DDL go in change",
+    "sqlite": "SQL (SQLite): sqlite_master · PRAGMA table_info(t) · LIMIT n · date('now') · no ILIKE (LIKE ignores ASCII "
+              "case) · few ALTERs · writes go in change",
+    "duckdb": "SQL (DuckDB): DESCRIBE t · SUMMARIZE t · information_schema · read_csv_auto('f.csv') · LIMIT n",
+    "clickhouse": "SQL (ClickHouse): system.tables / system.columns / system.parts · LIMIT n · count() · toDate() · "
+                  "updates are mutations (ALTER TABLE t UPDATE .. WHERE ..)",
+    "memgraph": "Cypher (Memgraph): MATCH (n:Label) RETURN n LIMIT 20 · MATCH (a)-[r:TYPE]->(b) RETURN .. · "
+                "SHOW INDEX INFO · SHOW STORAGE INFO · CREATE INDEX ON :Label(prop) · CREATE / MERGE / SET go in "
+                "change; no SQL",
+    "neo4j": "Cypher (Neo4j): MATCH (n:Label) RETURN n LIMIT 20 · CALL db.labels() · SHOW INDEXES · CREATE INDEX FOR "
+             "(n:Label) ON (n.prop) · CREATE / MERGE / SET go in change; no SQL",
+    "mongodb": 'a JSON request: {"db":"..","coll":"..","op":"find","filter":{},"projection":{},"sort":{},"limit":20} · '
+               'op aggregate (+"pipeline":[..]) · count · distinct (+"key") · indexes · insertOne (+"doc") · '
+               'insertMany (+"docs") · updateOne / updateMany (+"filter","update") · deleteOne / deleteMany · '
+               'createIndex (+"keys"); no SQL',
+    "redis": "redis commands, one per line, as redis-cli takes them: GET k · SET k v [EX secs] · DEL k · EXISTS k · "
+             "TYPE k · TTL k · EXPIRE k secs · HSET k f v · HGETALL k · LPUSH k v · LRANGE k 0 -1 · SADD k m · "
+             "SMEMBERS k · ZADD k score m · ZRANGE k 0 -1 WITHSCORES · SCAN 0 MATCH prefix:* COUNT 100 (not KEYS) · "
+             "DBSIZE · INFO keyspace · MEMORY USAGE k; values are literal (no $(…), no functions: write dates "
+             "yourself); no SQL, no LIMIT, no tables: a value lives under a key",
+}
+LANG_SHORT = {"sql": "SQL", "cypher": "Cypher", "redis": "redis commands", "mongo": "mongodb JSON requests"}
+ENGINE_WORDS = {"redis": ("redis",), "valkey": ("redis",), "postgres": ("postgres",), "postgresql": ("postgres",),
+                "psql": ("postgres",), "mongo": ("mongodb",), "mongodb": ("mongodb",), "memgraph": ("memgraph",),
+                "neo4j": ("neo4j",), "cypher": ("memgraph", "neo4j"), "sqlite": ("sqlite",), "duckdb": ("duckdb",),
+                "clickhouse": ("clickhouse",), "sql": ("postgres", "sqlite", "duckdb", "clickhouse")}
+
+
+class WrongLang(db.DbError):
+    """A query in another language than its connection's (route)."""
+
+    def __init__(self, msg: str, what: str, conn: str, eng: str, fit: List[str]):
+        super().__init__(msg)
+        self.what, self.conn, self.eng, self.fit = what, conn, eng, fit
+
+
+# what a request speaks of → the language it is about (a weak sign: focus_conn strength 1)
+KEY_NOT = r"(?<!primary )(?<!foreign )(?<!unique )(?<!partition )(?<!sort )(?<!sorting )(?<!composite )" \
+          r"(?<!surrogate )(?<!natural )(?<!candidate )(?<!shard )(?<!cluster )(?<!clustering )(?<!distribution )"
+VOCAB = {"redis": re.compile(KEY_NOT + r"\bkeys?\b(?!\s+(columns?|constraints?|index))|\bttls?\b|\bexpir(e|es|y|ing)\b",
+                             re.I),
+         "cypher": re.compile(r"\b(nodes?|relationships?|edges?|vertex|vertices)\b", re.I),
+         "mongo": re.compile(r"\b(documents?|collections?)\b", re.I),
+         "sql": re.compile(r"\b(tables?|rows?|columns?|joins?)\b", re.I)}
+
+WORK_KINDS = ("query", "export", "change", "explain", "stats", "bench", "tool", "profile")
+GATED_KINDS = ("query", "export", "change", "explain", "bench")
 
 ACTIONS = ["schema", "query", "explain", "stats", "bench", "change", "export", "tool", "make_tool", "note", "learn",
            "recall", "ask", "answer", "status", "logs", "container", "backup", "restore", "provision", "incident", "profile",
@@ -120,7 +173,8 @@ HELP = f"""dbxa {VERSION} — type a request: it becomes the context's goal (the
   ===e [analyze] <query>  explain  ·  ===b [n] <query>  bench  ·  ===st <topic> [object]  built-in stats
   ===f [csv|jsonl] [@conn] <query>  the whole result to a file  ·  ===f [raw|csv|jsonl] @container <cmd>  a container
                  command's whole output (raw: as printed)  ·  ===f  the context's files  ·  ===fx  stop exports
-  ===u <conn>    the context's connection  ·  ===a <name> <url>  add a connection  ·  ===s [conn]  refresh the schema
+  ===u <conn>    the context's connection (it also follows a request that names another one or its engine)  ·
+                 ===a <name> <url>  add a connection  ·  ===s [conn]  refresh the schema
   ===l  contexts  ·  ===g n  go to context n  ·  ===o <text>  rename the context  ·  ===t  tools  ·  ===r [words] recall
   ===n n  turns per request  ·  ===k  thinking on/off  ·  ===y  auto-approve writes on/off  ·  ===m  Memgraph sync
 The machine (containers under docker or podman):  ===ct <args>  a container command (===dk too)  ·  ===lg <container|conn> [tail] [grep]  logs  ·
@@ -1637,9 +1691,113 @@ class Agent:
         st = self.cstate.get(name) or {}
         s = self.mem.load_schema(name)
         top = [x for x in s.get("nodes") or [] if x["kind"] == "conn"]
-        detail = top[0]["detail"] if top else (st.get("engine") or "")
-        return f"{name} ({detail}" + ("" if st.get("status") in ("up", "reading", None) else f"; DOWN: "
-                                      f"{clip(st.get('error'), 80)}") + ")"
+        detail = top[0]["detail"] if top else (st.get("engine") or self.engine_of(name))
+        lang = LANG_SHORT.get(db.LANG.get(self.engine_of(name), ""), "")
+        return f"{name} ({detail}" + (f" → {lang}" if lang else "") + \
+            ("" if st.get("status") in ("up", "reading", None) else f"; DOWN: {clip(st.get('error'), 80)}") + ")"
+
+    def engine_of(self, conn: str) -> str:
+        e = (self.cstate.get(conn) or {}).get("engine")
+        if e:
+            return e
+        try:
+            return db.engine_of(self.conns.get(conn) or {}) if conn in self.conns else ""
+        except db.DbError:
+            return ""
+
+    # ----- the connection a request is about (the context's connection follows the work)
+    def focus_conn(self, n: int, text: str) -> Tuple[str, str, int]:
+        """(conn, why, strength) for a request: 3 named in it · 2 its engine named, or objects only that connection
+        has · 1 the context's pins are all on it · 0 the context's own connection."""
+        c = self.mem.card(n)
+        home = c.get("conn") if c.get("conn") in self.conns else ""
+        conns = list(self.conns)
+        if not conns:
+            return "", "", 0
+        named = [x for x in conns if re.search(r"(?<![\w-])" + re.escape(x) + r"(?![\w-])", text, re.I)]
+        if named:
+            pick = home if home in named else named[0]
+            return pick, "named in the request", 3
+        words = {w.lower() for w in re.findall(r"[A-Za-z0-9]+", text)}
+        engines = {e for w in words & set(ENGINE_WORDS) for e in ENGINE_WORDS[w]}
+        if engines:
+            cands = [x for x in conns if self.engine_of(x) in engines]
+            said = next(w for w in sorted(words & set(ENGINE_WORDS)))
+            if home in cands:
+                return home, f"the request says {said}", 0
+            if len(cands) == 1:
+                return cands[0], f"the request says {said}", 2
+        hits = {x: self.mentioned(x, text, 5) for x in conns}
+        if home and hits.get(home):
+            return home, "", 0
+        withobj = [x for x in conns if hits.get(x)]
+        if len(withobj) == 1:
+            obj = hits[withobj[0]][0].split("/", 2)[-1]
+            return withobj[0], f"the request names {obj}, which is there", 2
+        spoken = {lang: m.group(0) for lang, rx in VOCAB.items() for m in [rx.search(text)] if m}
+        if spoken and db.LANG.get(self.engine_of(home)) not in spoken:
+            cands = [x for x in conns if db.LANG.get(self.engine_of(x)) in spoken]
+            if len(cands) == 1:
+                word = spoken[db.LANG[self.engine_of(cands[0])]]
+                return cands[0], f"the request speaks of {word.lower()} ({self.engine_of(cands[0])})", 1
+        pins = [p for p in c.get("pinned") or [] if p.get("conn") in self.conns]
+        pconns = {p["conn"] for p in pins}
+        if pins and home not in pconns and len(pconns) == 1:
+            return pins[-1]["conn"], f"the context's pins are there ({pins[-1].get('path') or pins[-1].get('id')})", 1
+        if home:
+            return home, "", 0
+        return (conns[0], "the only connection", 1) if len(conns) == 1 else ("", "", 0)
+
+    def set_conn(self, n: int, conn: str, why: str, by: str = "dbxa"):
+        """The context works on conn from now on (its default "conn", [FOCUS], the card)."""
+        mem = self.mem
+        old = mem.card(n).get("conn") or ""
+        mem.update(n, lambda cc: cc.update(conn=conn, conn_why=why, conn_set=by))
+        mem.ensure_conn(conn)
+        mem.graph.edge(mem.cg(n), "IN", mem.conn_gid(conn))
+        if old != conn:
+            self.say(f"   ⛁ c{n} works on {self.conn_line(conn)}" + (f", not {old}" if old else "") + f": {why}",
+                     "move", n)
+
+    def refocus(self, n: int, text: str) -> int:
+        """Before a request: a strong sign that it is about another connection moves the context there (pins only
+        when the user did not pick the connection with ===u). The sign's strength (focus_conn)."""
+        conn, why, k = self.focus_conn(n, text)
+        c = self.mem.card(n)
+        home = c.get("conn") if c.get("conn") in self.conns else ""
+        if conn and conn != home and (not home or k >= 2 or (k == 1 and c.get("conn_set") != "you")):
+            self.set_conn(n, conn, why)
+        elif conn == home and (c.get("conn_why") or "") != why:     # the reason of this request (or none)
+            self.mem.update(n, lambda cc: cc.__setitem__("conn_why", why), graph=False)
+        return k if why else 0
+
+    def route(self, conn: str, q, explicit: bool) -> Tuple[str, str]:
+        """(the connection a query runs on, a note): it must be in that connection's language. Not: a read that only
+        one other connection speaks goes there (unless "conn" was given), else refused with how to write it."""
+        langs = db.lang_of(q)
+        eng = self.engine_of(conn)
+        want = db.LANG.get(eng, "")
+        if want == "redis" and "redis" in langs and re.search(r"\$\(|\$\{|`[^`]+`", str(q)):
+            raise WrongLang("redis runs no shell: $(…) / ${…} / `…` would be stored as they are. Put the literal "
+                            "value (now is in [CONTEXT]: write the date yourself)", "a redis command with shell "
+                            "substitution", conn, eng, [])
+        if not langs or not want or want in langs:
+            return conn, ""
+        what = " or ".join(db.LANG_LABEL[x] for x in sorted(langs))
+        fit = [x for x in self.conns if db.LANG.get(self.engine_of(x)) in langs]
+        if len(fit) == 1 and not explicit:
+            try:
+                level = self.adapter(fit[0]).classify(q)[0]
+            except Exception:  # noqa: BLE001
+                level = "write"
+            if level == "read":
+                return fit[0], (f"(ran on {fit[0]} ({self.engine_of(fit[0])}): this is {what}, which {conn} "
+                                f"({eng}) does not speak)")
+        hint = (f'or give "conn":"{fit[0]}" ({self.engine_of(fit[0])})' if len(fit) == 1 else
+                f'or give "conn": one of {", ".join(f"{x} ({self.engine_of(x)})" for x in fit)}' if fit else
+                "(no connection here speaks it)")
+        raise WrongLang(f"this is {what}, but {conn} is {eng}: write it for {conn} in "
+                        f"{ENGINE_GUIDE.get(eng, LANG_SHORT.get(want, want))} — {hint}", what, conn, eng, fit)
 
     # ----- the user's side
     def ask(self, n: int, text: str, origin: str = "user"):
@@ -2342,13 +2500,18 @@ class Agent:
         turns = args.turns
         self.cyc = {"n": n, "k": k, "turn": 0, "turns": turns, "act": "", "title": c.get("title")}
         self.turn_objs, self.req_objs = [], []
-        st = {"results": [], "last": "", "step": ""}
+        st = {"results": [], "last": "", "step": "", "touched": [], "conn_now": ""}
         try:
             self.pull_magnets(n, text)     # magnets the line made (or that moved since): read before the prompt
         except Cancelled:
             return self.finish(n, k, "cancel", {}, st)
+        try:
+            st["focus_k"] = self.refocus(n, text)     # a request about another connection moves the context there
+        except Exception as e:  # noqa: BLE001 — the request goes on with the connection it has
+            self.say(f"   (focus: {type(e).__name__}: {line1(e, 200)})", "dim", n)
+        c = mem.card(n)
         conn = c.get("conn") or ""
-        eng = (self.cstate.get(conn) or {}).get("engine") or ""
+        eng = self.engine_of(conn)
         topics = "|".join(db.ADAPTERS[eng].TOPICS) if eng in db.ADAPTERS else "tables|indexes|slow|activity|..."
         system = SYSTEM.replace("@TURNS", str(turns)).replace("@TOPICS", topics)
         budget = self.llm.prompt_chars(args.max_prompt)
@@ -2431,6 +2594,7 @@ class Agent:
                         result = "[USER ANSWER] (none — take the most reasonable choice and say which in answer)"
                     mem.trace(n, {"k": "ask", "rk": k, "q": q, "a": ans})
                 else:
+                    st["conn_now"] = ""
                     try:
                         result = self.act(n, kind, act, st)
                     except Cancelled:
@@ -2444,6 +2608,8 @@ class Agent:
                     mem.trace(n, {"k": "act", "rk": k, "turn": turn, "a": act, "r": clip(result, 2500)})
                     first = result.split("\n", 1)[0]
                     bad = result.startswith(("Error", "System: denied"))
+                    if not bad and st.get("conn_now"):
+                        st["touched"].append(st["conn_now"])
                     self.say(f"     → {clip(first, 200)}" + (f"  (+{result.count(chr(10))} lines)" if "\n" in result
                                                              else ""), "err" if bad else "ok", n)
                 st["last"] = kind
@@ -2493,6 +2659,10 @@ class Agent:
             cc["status"] = "paused" if end in ("cancel", "llm") else "idle"
         mem.update(n, upd)
         mem.trace(n, {"k": "end", "rk": k, "end": end, "answer": text, "next": nxt})
+        touched = [x for x in st.get("touched") or [] if x in self.conns]
+        cc = mem.card(n)
+        if touched and cc.get("conn") not in touched and cc.get("conn_set") != "you" and st.get("focus_k", 0) < 2:
+            self.set_conn(n, touched[-1], "the last request worked on it")
         if end == "done":
             self.say(f" ◆ c{n}: ", "done", n)
             for ln in text.split("\n"):
@@ -2682,6 +2852,22 @@ class Agent:
         return res
 
     def act(self, n: int, kind: str, a: dict, st: dict) -> str:
+        """An action; a query goes to a connection that speaks its language (route)."""
+        note = ""
+        if kind in WORK_KINDS and not (kind == "export" and a.get("cmd") and not a.get("q")):
+            explicit = str(a.get("conn") or "").strip() in self.conns
+            conn = self.conn_for(n, a)
+            q = str(a.get("q") or "").strip()
+            if kind in GATED_KINDS and q:
+                conn, note = self.route(conn, q, explicit)
+                if note:
+                    self.say(f"   ↪ {note}", "move", n)
+                a = dict(a, conn=conn)
+            st["conn_now"] = conn      # a tool may still go to a connection of its engine (use_tool)
+        out = self._act(n, kind, a, st)
+        return f"{note}\n{out}" if note else out
+
+    def _act(self, n: int, kind: str, a: dict, st: dict) -> str:
         mem, args = self.mem, self.args
         if kind == "recall":
             q = str(a.get("query") or a.get("text") or "").strip()
@@ -2724,7 +2910,15 @@ class Agent:
             g = mem.fact(text, "fact", n=n, conn=conn, about=about)
             return f"fact kept ({g.rsplit(':', 1)[-1]})" + (f" about {', '.join(about)}" if about else "")
         if kind == "schema":
-            return self.schema_text(conn, str(a.get("object") or a.get("table") or a.get("name") or ""))
+            ref = str(a.get("object") or a.get("table") or a.get("name") or "")
+            if ref in self.conns and ref != conn:      # a connection's name: its object list
+                return self.schema_text(ref, "")
+            if ref and not mem.find_object(conn, ref) and str(a.get("conn") or "") not in self.conns:
+                there = [x for x in self.conns if x != conn and mem.find_object(x, ref)]
+                if len(there) == 1:     # the object lives on one other connection: show it from there
+                    return (f"({ref} is on {there[0]} ({self.engine_of(there[0])}), not on {conn}: give "
+                            f"\"conn\":\"{there[0]}\" to query it, in its language)\n" + self.schema_text(there[0], ref))
+            return self.schema_text(conn, ref)
         if kind == "profile":
             ref = str(a.get("object") or a.get("table") or a.get("name") or a.get("collection") or "")
             res = self.profile(n, conn, ref, "dbxa")
@@ -2866,7 +3060,10 @@ class Agent:
                 ref = str(a.get("backup") or a.get("id") or a.get("conn") or c.get("conn") or "")
                 return o.restore(n, ref, str(a.get("target") or "new"), "dbxa")
             if kind == "provision":
-                return o.provision(n, a, "dbxa")
+                out = o.provision(n, a, "dbxa")
+                if str(a.get("name") or "") in self.conns:
+                    st["conn_now"] = str(a.get("name"))
+                return out
             if kind == "incident":
                 return o.incident_act(n, a)
             if kind == "history":
@@ -3136,7 +3333,13 @@ class Agent:
             conn = self.conn_for(n, a)
         except db.DbError:
             pass
-        engine = str(a.get("engine") or (self.cstate.get(conn) or {}).get("engine") or "")
+        engine = str(a.get("engine") or self.engine_of(conn) or "")
+        wrong = [i for i, x in enumerate(steps, 1) if engine and not db.fits(engine, x)]
+        if wrong:
+            langs = db.lang_of(steps[wrong[0] - 1])
+            return (f"Error: step {wrong[0]} is {' or '.join(db.LANG_LABEL[x] for x in sorted(langs))}, but the tool "
+                    f"is for {engine}: write its steps in {ENGINE_GUIDE.get(engine, engine)} (or give \"engine\" and "
+                    "\"conn\" of the engine they are for)")
         cur = self.mem.tool(name)
         if cur and cur.get("steps") == steps and cur.get("params") == params:
             return f"tool {name} v{cur.get('version')} exists with these steps: use it (tool)"
@@ -3183,6 +3386,16 @@ class Agent:
             except ValueError:
                 args = {t["params"][0]: args} if t.get("params") else {}
         outs = []
+        teng = str(t.get("engine") or "")
+        if teng and self.engine_of(conn) != teng and db.LANG.get(teng) != db.LANG.get(self.engine_of(conn)):
+            fit = [x for x in self.conns if self.engine_of(x) == teng]
+            if len(fit) == 1 and str(a.get("conn") or "") not in self.conns:
+                outs.append(f"(ran on {fit[0]}: tool {name} is for {teng}, {conn} is {self.engine_of(conn)})")
+                conn = fit[0]
+                st["conn_now"] = conn
+            else:
+                return (f"Error: tool {name} is for {teng}, but {conn} is {self.engine_of(conn)}"
+                        + (f': give "conn": {", ".join(fit)}' if fit else ": no connection here is " + teng))
         for i, step in enumerate(t.get("steps") or [], 1):
             q = self.fill(step, args)
             try:
@@ -3201,10 +3414,23 @@ class Agent:
         self.tl.approval = ""
         if kind in ("container", "logs", "status", "backup", "restore", "provision"):
             return self.direct_ops(n, kind, q, extra)
+        explicit = bool(conn)
         if not conn:
             conn = self.conn_for(n) if n else (next(iter(self.conns)) if len(self.conns) == 1 else "")
         if not conn:
             raise db.DbError(f"which connection? !@<conn> <query> (connections: {', '.join(self.conns)})")
+        if kind in ("query", "explain", "bench", "export") and q:
+            try:
+                conn2, note = self.route(conn, q, explicit)
+            except WrongLang as e:
+                self.say(f"   ✘ this is {e.what}; {e.conn} is {e.eng}: not run"
+                         + (f" · !@{e.fit[0]} <query> runs it there" if len(e.fit) == 1 else
+                            f" · !@<conn> <query> on one of {', '.join(e.fit)}" if e.fit else
+                            " · no connection here speaks it"), "warn", n)
+                return
+            if note:
+                self.say(f"   ↪ {note}", "move", n)
+                conn = conn2
         adp = self.adapter(conn)
         ok, err = self.connect(conn)
         if not ok:
@@ -3327,15 +3553,35 @@ class Agent:
             self.say(f"   ✘ {kind}: {line1(e, 400)}", "err", n)
 
     # ----- the context of a request
+    def focus_text(self, n: int) -> str:
+        """[FOCUS]: the connection this request works on, how to write for it; the others' languages."""
+        c = self.mem.card(n)
+        conn = c.get("conn") if c.get("conn") in self.conns else ""
+        if not conn:
+            return ("[FOCUS] no connection yet: give \"conn\", one of " +
+                    (" · ".join(f"{x} ({self.engine_of(x)})" for x in self.conns) or "(none: ===a, or provision)"))
+        eng = self.engine_of(conn)
+        ver = (self.cstate.get(conn) or {}).get("version") or ""
+        lines = [f"[FOCUS] this request works on {conn}: {eng} {ver}".rstrip()
+                 + (f" ({c['conn_why']})" if c.get("conn_why") else "") + '; "conn" defaults to it.',
+                 f" write for {conn}: {ENGINE_GUIDE.get(eng, LANG_SHORT.get(db.LANG.get(eng, ''), eng))}"]
+        others = [x for x in self.conns if x != conn]
+        if others:
+            lines.append(' other connections (give "conn" and write in THEIR language): ' + " · ".join(
+                f"{x}: {self.engine_of(x)} → {LANG_SHORT.get(db.LANG.get(self.engine_of(x), ''), '?')}" for x in others))
+        return "\n".join(lines)
+
     def context(self, n: int, request: str, limit: int) -> str:
         mem = self.mem
         c = mem.card(n)
         parts: List[list] = []
         parts.append(["conns", "[CONNECTIONS] " + (" · ".join(self.conn_line(x) for x in self.conns) or
                                                    "none (the user adds one with ===a)")])
-        head = (f"[CONTEXT c{n}] \"{c.get('title')}\" · connection {c.get('conn') or '(none yet: give conn)'} · "
-                f"created {when(c.get('created'))}\ngoal: {clip(c.get('goal'), 600)}")
+        head = (f"[CONTEXT c{n}] \"{c.get('title')}\" · connection "
+                + (f"{c['conn']} ({self.engine_of(c['conn'])})" if c.get("conn") else "(none yet: give conn)")
+                + f" · created {when(c.get('created'))} · now {utc_now()} (UTC)\ngoal: {clip(c.get('goal'), 600)}")
         parts.append(["head", head])
+        parts.append(["focus", self.focus_text(n)])
         pins = []
         for p in c.get("pinned") or []:
             node = (mem.load_schema(p.get("conn")).get("by_id") or {}).get(p.get("id"))
@@ -3427,6 +3673,7 @@ class Agent:
         if res:
             parts.append(["results", "[RESULTS] latest here (the user sees them in DATA)\n" + "\n".join(
                 f" - r{r.get('id')} {r.get('what')} on {r.get('conn')}"
+                + (f" ({self.engine_of(r.get('conn'))})" if r.get("conn") in self.conns else "")
                 + (f" {len(r.get('rows') or [])} rows" if r.get("kind") in ("rows", "docs") else "")
                 + (f" p50 {rd.fmt_ms(r.get('p50'))}" if r.get("kind") == "bench" else "")
                 + (f": {clip(line1(r.get('query')), 140)}" if r.get("query") else "") for r in res)])

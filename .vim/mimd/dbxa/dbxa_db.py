@@ -60,7 +60,7 @@ def expand(s: str) -> str:
 
 def mask(url: str) -> str:
     """The URL with its password hidden."""
-    return re.sub(r"(//[^:/@]+:)([^@]*)(@)", r"\1***\3", str(url or ""))
+    return re.sub(r"(//[^:/@]*:)([^@]*)(@)", r"\1***\3", str(url or ""))   # redis://:pw@ too (no user)
 
 
 def engine_of(cfg: dict) -> str:
@@ -1778,6 +1778,133 @@ REDIS_READ_SUB = {"SLOWLOG": {"GET", "LEN", "HELP"}, "MEMORY": {"USAGE", "STATS"
 REDIS_DANGER = {"FLUSHALL", "FLUSHDB", "SHUTDOWN", "DEBUG", "SWAPDB", "REPLICAOF", "SLAVEOF", "MIGRATE", "FAILOVER"}
 REDIS_DANGER_SUB = {"CLUSTER": {"RESET", "FAILOVER", "FORGET", "FLUSHSLOTS"}, "SCRIPT": {"FLUSH"},
                     "FUNCTION": {"FLUSH", "DELETE"}, "ACL": {"DELUSER"}, "CLIENT": {"KILL"}}
+REDIS_WRITE = set("""SET SETEX SETNX PSETEX GETSET GETDEL GETEX MSET MSETNX DEL UNLINK EXPIRE PEXPIRE EXPIREAT
+PEXPIREAT PERSIST RENAME RENAMENX INCR INCRBY INCRBYFLOAT DECR DECRBY APPEND SETRANGE SETBIT HSET HSETNX HMSET HDEL
+HINCRBY HINCRBYFLOAT LPUSH RPUSH LPUSHX RPUSHX LPOP RPOP LSET LREM LTRIM LINSERT LMOVE RPOPLPUSH BLPOP BRPOP SADD SREM
+SPOP SMOVE SINTERSTORE SUNIONSTORE SDIFFSTORE ZADD ZREM ZINCRBY ZPOPMIN ZPOPMAX ZREMRANGEBYSCORE ZREMRANGEBYRANK
+ZREMRANGEBYLEX ZUNIONSTORE ZINTERSTORE XADD XDEL XTRIM XGROUP XACK XCLAIM PUBLISH PFADD PFMERGE GEOADD KEYS SELECT COPY
+MOVE RESTORE EVAL EVALSHA FCALL MULTI EXEC DISCARD WATCH UNWATCH SAVE BGSAVE BGREWRITEAOF AUTH HELLO WAIT JSON.SET
+JSON.DEL JSON.ARRAPPEND JSON.NUMINCRBY TS.ADD TS.CREATE TS.MADD FT.CREATE FT.DROPINDEX FT.ALTER""".split())
+REDIS_CMDS = REDIS_READ | REDIS_WRITE | REDIS_DANGER | set(REDIS_READ_SUB) | set(REDIS_DANGER_SUB)
+
+# ---------------------------------------------------------------- which language a query is written in
+LANG_LABEL = {"sql": "SQL", "cypher": "Cypher", "redis": "a redis command", "mongo": "a mongodb request"}
+SQL_ONLY = set("""SELECT INSERT UPDATE DELETE ALTER TRUNCATE VACUUM PRAGMA DESCRIBE DESC OPTIMIZE ATTACH VALUES TABLE
+REINDEX COMMENT RESET LOCK DO LISTEN NOTIFY UNLISTEN PREPARE EXECUTE DEALLOCATE DECLARE FETCH CLOSE CHECKPOINT REFRESH
+SUMMARIZE INSTALL REPLACE UPSERT SAVEPOINT RELEASE START ABORT KILL SYSTEM IMPORT EXPORT PIVOT UNPIVOT FROM""".split())
+CYPHER_ONLY = {"MATCH", "OPTIONAL", "UNWIND", "RETURN", "FOREACH", "STORAGE", "FREE", "TERMINATE"}
+BOTH = frozenset({"sql", "cypher"})
+REDIS_CLUSTER_SUB = REDIS_READ_SUB["CLUSTER"] | REDIS_DANGER_SUB["CLUSTER"] | {"ADDSLOTS", "DELSLOTS", "MEET",
+                                                                              "REPLICATE", "SETSLOT", "COUNT-FAILURE-REPORTS"}
+
+
+def lang_of(q) -> frozenset:
+    """The languages a query can be written in (sql, cypher, redis, mongo), from its first statement; empty: it does
+    not tell (an unknown head word). SELECT 1 fits SQL and redis (SELECT db), SHOW SQL and Cypher, …"""
+    if isinstance(q, dict):
+        return frozenset({"mongo"})
+    s = str(q or "")
+    while True:     # leading comments: -- // # /* */
+        t = re.sub(r"^\s*(--[^\n]*|//[^\n]*|#[^\n]*|/\*.*?\*/)", "", s, count=1, flags=re.S)
+        if t == s:
+            break
+        s = t
+    s = s.strip()
+    if not s:
+        return frozenset()
+    if s[0] in "{[":
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            return frozenset()
+        keys = set(obj) if isinstance(obj, dict) else set()
+        return frozenset({"mongo"}) if keys & {"coll", "collection", "op", "filter", "pipeline", "command", "db"} \
+            else frozenset()
+    if re.match(r"(?i)db\s*\.\s*(\w+|getCollection\s*\()|show\s+(dbs|collections)\b", s):
+        return frozenset({"mongo"})
+    words = s.split(None, 2)
+    head = words[0].upper().rstrip(";")
+    second = words[1].upper().rstrip(";") if len(words) > 1 else ""
+    rest = s[len(words[0]):].strip()
+    if head in ("EXPLAIN", "PROFILE"):
+        inner = rest
+        while True:
+            t = re.sub(r"(?i)^(ANALYZE|VERBOSE|QUERY\s+PLAN|PLAN|PIPELINE|SYNTAX|AST|ESTIMATE|\([^)]*\))\s*", "", inner)
+            if t == inner:
+                break
+            inner = t
+        allowed = BOTH if head == "EXPLAIN" else frozenset({"cypher"})
+        return (lang_of(inner) & allowed) or allowed
+    if head in CYPHER_ONLY:
+        return frozenset({"cypher"})
+    pattern = bool(re.search(r"\(\s*\w*\s*:(?!:)\s*`?[A-Za-z_]", s) or re.search(r"\]-+>|<-+\[|\)-\[|\)-+>?\(|\)<-+", s))
+    sql, cy, rd, both = frozenset({"sql"}), frozenset({"cypher"}), frozenset({"redis"}), BOTH
+    if head == "SELECT":
+        return frozenset({"sql", "redis"}) if re.fullmatch(r"(?i)SELECT\s+\d+\s*;?", s) else sql
+    if head == "SET":
+        if re.match(r"(?i)SET\s+(LOCAL|SESSION|TIME\s+ZONE|ROLE|TRANSACTION|CONSTRAINTS|NAMES|SCHEMA)\b", s) or \
+                re.match(r"(?i)SET\s+[\w.]+\s*(=|TO\b)", s):
+            return sql
+        return rd
+    if head == "COPY":
+        return sql if re.search(r"(?i)\b(TO|FROM)\b", rest) else rd
+    if head == "RENAME":
+        return sql if second in ("TABLE", "DATABASE", "DICTIONARY") else rd
+    if head == "EXISTS":
+        return sql if second in ("TABLE", "DATABASE", "DICTIONARY", "TEMPORARY", "VIEW") else rd
+    if head == "CLUSTER":
+        return rd if second in REDIS_CLUSTER_SUB else sql
+    if head == "DISCARD":
+        return sql if second in ("ALL", "PLANS", "SEQUENCES", "TEMP", "TEMPORARY") else rd
+    if head == "DUMP":
+        return cy if second == "DATABASE" else rd
+    if head in ("CREATE", "MERGE", "DROP", "WITH", "CALL", "SHOW", "ANALYZE", "DETACH", "LOAD", "USE", "BEGIN",
+                "COMMIT", "ROLLBACK", "GRANT", "REVOKE", "DENY"):
+        u = s.upper()
+        if head == "CREATE":
+            if pattern or re.match(r"(?i)CREATE\s+(\w+\s+)?(INDEX|CONSTRAINT)\s+ON\s*:", s) or re.search(r"(?i)\bFOR\s*\(", s):
+                return cy
+            if re.match(r"(?i)CREATE\s+(OR\s+REPLACE\s+)?(GLOBAL\s+|LOCAL\s+)?(TEMP|TEMPORARY|UNLOGGED\s+)?\s*"
+                        r"(TABLE|VIEW|SCHEMA|EXTENSION|FUNCTION|SEQUENCE|TYPE|MATERIALIZED|POLICY|PROCEDURE|"
+                        r"DICTIONARY|UNIQUE\s+INDEX|INDEX\s+\w*\s*ON\s+\w|INDEX\s+ON\s+\w|INDEX\s+IF)", s):
+                return sql
+            return both
+        if head == "MERGE":
+            return sql if second == "INTO" else cy
+        if head == "DROP":
+            if re.search(r"(?i)\bON\s*:", s) or second in ("CONSTRAINT", "GRAPH"):
+                return cy
+            if second in ("TABLE", "VIEW", "SCHEMA", "EXTENSION", "FUNCTION", "TRIGGER", "SEQUENCE", "TYPE",
+                          "MATERIALIZED", "DICTIONARY", "PROCEDURE", "COLUMN", "OWNED", "POLICY"):
+                return sql
+            return both
+        if head == "WITH":
+            if re.search(r"\b(SELECT|INSERT|UPDATE)\b|\bDELETE\s+FROM\b", u):
+                return sql
+            return cy if (pattern or re.search(r"\b(MATCH|RETURN|UNWIND)\b", u)) else both
+        if head == "CALL":
+            if re.match(r"(?i)CALL\s*\{", s) or re.search(r"\bYIELD\b", u) or re.match(
+                    r"(?i)CALL\s+(db|dbms|mg|schema|apoc|gds|algo|nxalg|meta|periodic|path|util|llm_util)\.", s):
+                return cy
+            return both
+        if head == "ANALYZE":
+            return cy if second == "GRAPH" else sql
+        if head == "DETACH":
+            return cy if second == "DELETE" else sql
+        if head == "LOAD":
+            return cy if second == "CSV" else sql
+        return both
+    if head in SQL_ONLY:
+        return sql
+    if head in REDIS_CMDS:
+        return rd
+    return frozenset()
+
+
+def fits(engine: str, q) -> bool:
+    """Whether a query can be in the engine's language (True when the query does not tell)."""
+    langs, want = lang_of(q), LANG.get(engine, "")
+    return not langs or not want or want in langs
 
 
 class Resp:

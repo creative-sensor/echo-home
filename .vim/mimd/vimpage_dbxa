@@ -123,6 +123,13 @@ map dbxaq : DbxaQuit<CR>
 "- Type a request: it becomes the context's goal (the first one, or after ====); later lines continue it (while it
 "  works, a line steers it: read at the next turn). Under another context's console (the prompt chip turns purple)
 "  the line continues THAT context. When it asks (❓, pink chip) the next line is the answer; approvals take y / n / a.
+"- The context's connection follows the work: a request that names a connection, names an engine (redis,
+"  postgres, mongo …) that only one connection is, or names objects only one connection has, moves the context there
+"  (⛁ c<n> works on …: why); so do pins that are all on another connection, and a request whose work all went to
+"  another one (a provisioned database too). ===u <conn> pins your choice (only a named connection or engine moves it).
+"  The LLM gets [FOCUS]: that connection, its engine and how to write for it. A query in another language than its
+"  connection's is refused (SQL on redis, a redis command on postgres …); a read that only one other connection speaks
+"  goes there (↪ ran on …). The same holds for your own !queries (a write: not run, with the !@conn to use).
 "- Your own queries (no LLM, a result in DATA): !<query> on the context's connection · !@conn <query> on another ·
 "  ===e [analyze] <query> explain · ===b [n] <query> bench · ===st <topic> [object] built-in stats (postgres: tables
 "  indexes slow activity locks size health settings · redis: info slow keys memory clients latency config · memgraph:
