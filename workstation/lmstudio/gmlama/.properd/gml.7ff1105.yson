@@ -1,0 +1,47 @@
+# --------
+google/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf: ["GPU/SARC_GXCm" , "-c 16384 -ctk q4_0 -ctv q4_0 -ngl all -kvo -lm none --port 8080 --repeat-penalty 1.1 --repeat-last-n 4096 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-12b-it-qat-q4_0", "", "$GML_DEV_A770M"]
+ggml-org/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-Q8_0.gguf: []
+lmstudio-community/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-Q4_K_M.gguf: []
+lmstudio-community/gemma-4-E4B-it-GGUF/gemma-4-e4b-it-Q4_K_M.gguf: []
+ggml-org/gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-f16.gguf: []
+ggml-org/gemma-4-E4B-it-GGUF/gemma-4-e4b-it-f16.gguf: []
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-26B-A4B-it-QAT-GGUF/gemma-4-26B-A4B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-12B-it-QAT-GGUF/gemma-4-12B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-E4B-it-QAT-GGUF/gemma-4-E4B-it-QAT-Q4_0.gguf: []
+lmstudio-community/gemma-4-E2B-it-QAT-GGUF/gemma-4-E2B-it-QAT-Q4_0.gguf: []
+ggml-org/gemma-4-12B-it-GGUF/gemma-4-12B-it-Q8_0.gguf: []
+ggml-org/gemma-4-12B-it-GGUF/gemma-4-12B-it-Q4_K_M.gguf: []
+lmstudio-community/gemma-4-E2B-it-GGUF/gemma-4-e2b-it-Q8_0.gguf: []
+lmstudio-community/gemma-4-E2B-it-GGUF/gemma-4-E2B-it-Q4_K_M.gguf: []
+lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf: []
+empero-ai/Qwen3.8-9B-Distill-GGUF/Qwen3.8-9B-Q8_0.gguf: []
+ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf: []
+lmstudio-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_K_M.gguf: []
+google/gemma-4-E2B-it-qat-q4_0-gguf/gemma-4-E2B_q4_0-it.gguf: []
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: []
+google/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf: []
+google/gemma-4-26B-A4B-it-qat-q4_0-gguf/gemma-4-26B_q4_0-it.gguf: []
+google/gemma-4-31B-it-qat-q4_0-gguf/gemma-4-31B_q4_0-it.gguf: []
+llmfan46/gemma-4-12B-coder-fable5-composer2.5-v1-uncensored-heretic-GGUF/gemma-4-12B-coder-fable5-composer2.5-v1-uncensored-heretic-Q8_0.gguf: []
+lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q8_0.gguf: []
+ggml-org/OpenJev-GGUF/OpenJev-Q8_0.gguf: []
+
+
+lmstudio-community/gemma-4-31B-it-GGUF/gemma-4-31B-it-Q8_0.gguf: []
+ggml-org/gemma-4-31B-it-GGUF/gemma-4-31B-it-BF16.gguf: []
+---- NAMED ----
+lmstudio-community/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q8_0.gguf: ["GPU/SARC_EBQ8m" , "-b 1024 -ub 1024 -c 16384 -ctk q8_0 -ctv q8_0 -fa on -ngl all -kvo -lm none --port 8080 --embeddings --pooling mean --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-e4b-it-Q8_0", "", "$GML_DEV_A770M"]
+lmstudio-community/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q8_0.gguf: ["GPU/SEQ8_RX56m" , "-c 16384 -ctk q8_0 -ctv q8_0 -ngl all -kvo -lm none --port 8081 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-Q8_0", "", "$GML_DEV_RX56"]
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/SQ31_A756" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 52,8  -fit off ","","$GML_DEV_A770M,$GML_DEV_RX56"] #### 8.5tps 
+google/gemma-4-12B-it-qat-q4_0-gguf/gemma-4-12b-it-qat-q4_0.gguf: ["GPU/SARC_7712" , "-c 16384 -ctk q4_0 -ctv q4_0 -ngl all -kvo -lm none --port 8080 --repeat-penalty 1.1 --repeat-last-n 4096 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-12b-it-qat-q4_0", "", "$GML_DEV_A770M"]
+---- NAMED.end ----
+---- TEST ----
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 50,10  -fit off ","","Vulkan1,Vulkan2"] #### 8tps
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 45,15  -fit off ","","Vulkan1,Vulkan2"] #### 6tps 1arc,2rx56
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 55,5  -fit off ","","Vulkan1,Vulkan2"] #### 8tps=
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 53,7  -fit off ","","Vulkan1,Vulkan2"] #### 8tps-near0
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 52,8  -fit off ","","Vulkan1,Vulkan2"] #### 8.5tps 
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 51,9  -fit off ","","Vulkan1,Vulkan2"] #### 8.0tps-
+lmstudio-community/gemma-4-31B-it-QAT-GGUF/gemma-4-31B-it-QAT-Q4_0.gguf: ["GPU/" , " -c 8192 -ctk q4_0 -ctv q4_0    -ngl all --port 8086 -kvo -lm none -sm layer -ts 50,10  -fit off ","","Vulkan1,Vulkan2"] #### 8.0tps 
+---- TEST.end ----
