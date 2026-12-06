@@ -30,5 +30,5 @@ ggml-org/OpenJev-GGUF/OpenJev-Q8_0.gguf: []
 lmstudio-community/gemma-4-31B-it-GGUF/gemma-4-31B-it-Q8_0.gguf: []
 ggml-org/gemma-4-31B-it-GGUF/gemma-4-31B-it-BF16.gguf: []
 ---- NAMED ----
-google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: ["GPU/SNCU_1000" , "-b 256 -ub 256 -c 8192 -ctk q4_0 -ctv q4_0 -fa on -ngl 42 -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0","","CUDA0"]
+google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf: ["GPU/SNCU_1000" , "-b 256 -ub 256 -c 8192 -ctk f16 -ctv f16 -fa on -ngl all -kvo -lm none --port 8080 --slot-save-path $HOME/echo-home/memory/llamark/gemma-4-E4B-it-QAT-Q4_0", "", "CUDA0"]
 ---- NAMED.end ----
