@@ -1,1 +1,19 @@
 *.swp
+*.pyc
+
+# ---- ARTEFACTS ----
+**/artefacts/*
+!**/artefacts/.function/**
+# ---- ARTEFACTS.end ----
+
+# ---- MEMORY ----
+memory/llamark/*
+!memory/llamark/llamark*
+memory/dbxa/*
+memory/gcat/*
+memory/gml8/*
+memory/ptrm/*
+memory/gddr9b/*
+memory/hbmx/*
+
+# ---- MEMORY.end ----

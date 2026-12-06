@@ -1,0 +1,126 @@
+#!/bin/bash
+# artefact-geti [name ...|all]: download the rpms of .properd/artefacts.yaml into ./artefacts
+#   entry   name: [ "version-release.arch" , "dnf spec" , {suffix: ...} ]
+#   no dependency       ./artefacts/<name>-<version-release.arch>.rpm
+#   dependencies        ./artefacts/<name>/ holds the entire dependency tree (dnf --resolve --alldeps,
+#                       installed packages included, weak deps left out), <name>-<version-release.arch>.rpm in it,
+#                       plus what dnf --resolve picks for this host: newer versions of installed packages
+#                       the install needs (glibc-devel: glibc-all-langpacks, glibc-gconv-extra, ...)
+#   already there       skipped; a new pinned version replaces ./artefacts/<name>/ as a whole
+#   name: []  no version pinned: the latest version in the enabled repos (this arch or noarch)
+#             is written into the yaml line, then downloaded
+#   a hook ./artefacts/.function/geti/<name> replaces all of this; an entry with a suffix is not an rpm
+
+NAME=${1:-all}
+ARTIFACT_DIR=./artefacts
+ARTIFACT_YSON=.properd/artefacts.yaml
+ARCH=$(uname -m)
+TREE_OPTS="--resolve --alldeps --setopt=install_weak_deps=False"
+HOST_OPTS="--resolve --setopt=install_weak_deps=False"
+
+function detect (){
+	dnf repoquery -q --latest-limit=1 --arch=$ARCH,noarch --qf '%{version}-%{release}.%{arch}\n' "$1" | head -1
+}
+
+# pin name version: rewrite the line "name: []" in place, the rest of the yaml stays as written
+function pin (){
+	awk -v k="$1" -v v="$2" '
+		!done && index($0, k ":") == 1 && substr($0, length(k) + 2) ~ /^[ \t]*(\[[ \t]*\]|~|null)?[ \t]*(#.*)?$/ {
+			rest = substr($0, length(k) + 2); c = match(rest, /#.*/) ? "   " substr(rest, RSTART) : ""
+			printf "%s: [ \"%s\" , \"%s-%s\" ]%s\n", k, v, k, v, c; done = 1; next }
+		{ print }
+		END { exit !done }' $ARTIFACT_YSON > $ARTIFACT_YSON.tmp && mv $ARTIFACT_YSON.tmp $ARTIFACT_YSON && return
+	rm -f $ARTIFACT_YSON.tmp
+	return 1
+}
+
+# tree_size spec: number of rpms in the dependency tree of spec, the package itself included (0: not available)
+function tree_size (){
+	dnf download -q $TREE_OPTS --url $@ 2>/dev/null | grep -c '://'
+}
+
+function download (){
+	local name=$1
+	if [[ $(yq -r "has(\"$name\")" $ARTIFACT_YSON) != true ]] ; then
+		echo "$name: not in $ARTIFACT_YSON" >&2
+		return 1
+	fi
+	local ARTIFACT_VERSION=$(yq -r ".[\"$name\"][0] // \"\"" $ARTIFACT_YSON)
+	local ARTIFACT_URL=$(yq -r ".[\"$name\"][1] // \"\"" $ARTIFACT_YSON)
+	local ARTIFACT_SUFFIX=$(yq -r ".[\"$name\"][2].suffix // \"\"" $ARTIFACT_YSON)
+	test -r "$ARTIFACT_DIR/.function/geti/$name" && source $ARTIFACT_DIR/.function/geti/$name && return
+	test -n "$ARTIFACT_SUFFIX" && return 0
+	if test -z "$ARTIFACT_VERSION" ; then
+		ARTIFACT_VERSION=$(detect $name)
+		if test -z "$ARTIFACT_VERSION" ; then
+			echo "$name: no version pinned and none found in the enabled repos ($ARCH, noarch)" >&2
+			return 1
+		fi
+		if ! pin $name $ARTIFACT_VERSION ; then
+			echo "$name: detected $ARTIFACT_VERSION but could not write it: $ARTIFACT_YSON has no line '$name: []'" >&2
+			return 1
+		fi
+		echo "$name: no version pinned, detected $ARTIFACT_VERSION, written into $ARTIFACT_YSON"
+		ARTIFACT_URL=$name-$ARTIFACT_VERSION
+	fi
+	test -z "$ARTIFACT_URL" && ARTIFACT_URL=$name-$ARTIFACT_VERSION
+	local rpm=$name-$ARTIFACT_VERSION.rpm
+	local tree=$ARTIFACT_DIR/$name
+	if test -f $tree/$rpm ; then
+		echo "$name: $tree/ already there ($(ls $tree/*.rpm | wc -l) rpms)"
+		return 0
+	fi
+	local size=$(tree_size $ARTIFACT_URL)
+	if [[ $size == 0 ]] ; then
+		echo "$name: $ARTIFACT_URL not available in the enabled repos" >&2
+		return 1
+	fi
+	if [[ $size == 1 ]] ; then
+		if test -f $ARTIFACT_DIR/$rpm ; then
+			echo "$name: no dependency, $ARTIFACT_DIR/$rpm already there"
+			return 0
+		fi
+		set -x
+		dnf download --destdir $ARTIFACT_DIR $ARTIFACT_URL
+		{ set +x; } 2>/dev/null
+		if ! test -f $ARTIFACT_DIR/$rpm ; then
+			echo "$name: dnf download $ARTIFACT_URL gave no $ARTIFACT_DIR/$rpm" >&2
+			return 1
+		fi
+		echo "$name: no dependency, $ARTIFACT_DIR/$rpm"
+		return 0
+	fi
+	local tmp=$ARTIFACT_DIR/.$name.tmp
+	rm -rf $tmp $tmp.host
+	set -x
+	dnf download $TREE_OPTS --destdir $tmp $ARTIFACT_URL
+	{ set +x; } 2>/dev/null
+	if ! test -f $tmp/$rpm ; then
+		rm -rf $tmp
+		echo "$name: dnf download $TREE_OPTS $ARTIFACT_URL gave no $rpm" >&2
+		return 1
+	fi
+	set -x
+	dnf download $HOST_OPTS --destdir $tmp.host $ARTIFACT_URL
+	{ set +x; } 2>/dev/null
+	mv -n $tmp.host/*.rpm $tmp/ 2>/dev/null
+	rm -rf $tmp.host
+	rm -rf $tree && mv $tmp $tree
+	echo "$name: dependency tree in $tree/ ($(ls $tree/*.rpm | wc -l) rpms, $(du -sh $tree | cut -f1))"
+	if test -f $ARTIFACT_DIR/$rpm && cmp -s $ARTIFACT_DIR/$rpm $tree/$rpm ; then
+		rm -f $ARTIFACT_DIR/$rpm
+		echo "$name: removed $ARTIFACT_DIR/$rpm, same file as $tree/$rpm"
+	fi
+}
+
+mkdir -p $ARTIFACT_DIR
+if [[ "$NAME" == all ]] ; then
+	LIST=$(yq -r 'keys | .[]' $ARTIFACT_YSON)
+else
+	LIST="$*"
+fi
+rc=0
+for i in $LIST ; do
+	download $i || rc=1
+done
+exit $rc
