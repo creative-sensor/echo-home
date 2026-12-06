@@ -11,14 +11,22 @@ mkdir -p ~/.lmstudio/gml-logi
 
 test "$OS" == "Windows_NT" && 
     unzip -o artefacts/llama-${VERSION}-bin-win-cpu-x64.zip -d $LOCAL_BIN/gmlama/$PINNED_VERSION &&
-    unzip -o artefacts/llama-${VERSION}-bin-win-vulkan-x64.zip -d $LOCAL_BIN/gmlama-vulkan/$PINNED_VERSION 
-    unzip -o artefacts/llama-${VERSION}-bin-win-cuda-$CUDA_VERSION-x64.zip -d $LOCAL_BIN/gmlama-cuda/$PINNED_VERSION 
+    unzip -o artefacts/llama-${VERSION}-bin-win-vulkan-x64.zip -d $LOCAL_BIN/gmlama-vulkan/$PINNED_VERSION &&
+    unzip -o artefacts/llama-${VERSION}-bin-win-cuda-$CUDA_VERSION-x64.zip -d $LOCAL_BIN/gmlama-cuda/$PINNED_VERSION
    
 if test -d /boot/efi || test -d /mnt/chromeos ; then
     tar -xzf artefacts/llama-${VERSION}-bin-ubuntu-x64.tar.gz -C $LOCAL_BIN/ &&
     mv $LOCAL_BIN/llama-$VERSION/* $LOCAL_BIN/gmlama/$PINNED_VERSION && rm -r $LOCAL_BIN/llama-$VERSION
     tar -xzf artefacts/llama-${VERSION}-bin-ubuntu-vulkan-x64.tar.gz -C $LOCAL_BIN/ && 
     mv $LOCAL_BIN/llama-$VERSION/* $LOCAL_BIN/gmlama-vulkan/$PINNED_VERSION
+    # non-Windows CUDA = the Ubuntu build; its CUDA version can differ from Windows' (b11480: ubuntu 12.8, win 12.4)
+    UBUNTU_CUDA=artefacts/llama-${VERSION}-bin-ubuntu-cuda-${CUDA_VERSION_UBUNTU:-$CUDA_VERSION}-x64.tar.gz
+    if gzip -t $UBUNTU_CUDA 2>/dev/null ; then
+        tar -xzf $UBUNTU_CUDA -C $LOCAL_BIN/ &&
+        mv $LOCAL_BIN/llama-$VERSION/* $LOCAL_BIN/gmlama-cuda/$PINNED_VERSION && rm -r $LOCAL_BIN/llama-$VERSION
+    else
+        echo "gmlama-cuda skipped: $UBUNTU_CUDA is missing or not a tar.gz" >&2
+    fi
 fi
 
 test -d /System/Volumes/Data/Applications &&

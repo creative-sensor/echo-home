@@ -13,6 +13,7 @@ https://github.com/ggml-org/llama.cpp/releases/download/${VERSION}/llama-${VERSI
 https://github.com/ggml-org/llama.cpp/releases/download/${VERSION}/llama-${VERSION}-bin-win-cpu-x64.zip
 https://github.com/ggml-org/llama.cpp/releases/download/${VERSION}/llama-${VERSION}-bin-win-vulkan-x64.zip
 https://github.com/ggml-org/llama.cpp/releases/download/${VERSION}/llama-${VERSION}-bin-win-cuda-${CUDA_VERSION}-x64.zip
+https://github.com/ggml-org/llama.cpp/releases/download/${VERSION}/llama-${VERSION}-bin-ubuntu-cuda-${CUDA_VERSION_UBUNTU:-$CUDA_VERSION}-x64.tar.gz
 "
 cd artefacts
 set -x

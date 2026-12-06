@@ -8,7 +8,7 @@ case "${BACKEND,,}" in
     cuda)
         GPU_TYPE=cuda
         SERVER="$LOCAL_BIN/gmlama-cuda"
-        EXE="llama-server.exe"
+        EXE="llama-server"
         ;;
     vulkan|vk)
         GPU_TYPE=vulkan
