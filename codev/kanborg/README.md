@@ -11,6 +11,7 @@
 - [datum/2026/WIP/ARTE-26.md](datum/2026/WIP/ARTE-26.md)   ```# nvim-0.12.6: font loading```
 - [datum/2026/WIP/CORTA-16.md](datum/2026/WIP/CORTA-16.md)   ```# gemini-cli : localm```
 - [datum/2026/WIP/CORTA-21.md](datum/2026/WIP/CORTA-21.md)   ```# vllm : library```
+- [datum/2026/WIP/GGPU-10.md](datum/2026/WIP/GGPU-10.md)   ```# cuda: p1000```
 - [datum/2026/WIP/KITE-25.md](datum/2026/WIP/KITE-25.md)   ```# cli : mistral-vibe```
 - [datum/2026/WIP/MDOS-22.md](datum/2026/WIP/MDOS-22.md)   ```# lang runtime : lua```
 - [datum/2026/WIP/VIM-31.md](datum/2026/WIP/VIM-31.md)   ```# vimpage : vllm```
