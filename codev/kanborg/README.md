@@ -5,27 +5,27 @@
 
 ### 1 WORK IN PROGRESS
 
-- [datum/2026/WIP/APLE-8.md](datum/2026/WIP/APLE-8.md)   ```# macos: ntfs-3g```
-- [datum/2026/WIP/ARTE-20.md](datum/2026/WIP/ARTE-20.md)   ```# uv : package```
-- [datum/2026/WIP/ARTE-21.md](datum/2026/WIP/ARTE-21.md)   ```# node_modules : flattening```
 - [datum/2026/WIP/ARTE-26.md](datum/2026/WIP/ARTE-26.md)   ```# nvim-0.12.6: font loading```
-- [datum/2026/WIP/CORTA-16.md](datum/2026/WIP/CORTA-16.md)   ```# gemini-cli : localm```
 - [datum/2026/WIP/CORTA-21.md](datum/2026/WIP/CORTA-21.md)   ```# vllm : library```
-- [datum/2026/WIP/GGPU-10.md](datum/2026/WIP/GGPU-10.md)   ```# cuda: p1000```
-- [datum/2026/WIP/KITE-25.md](datum/2026/WIP/KITE-25.md)   ```# cli : mistral-vibe```
-- [datum/2026/WIP/MDOS-22.md](datum/2026/WIP/MDOS-22.md)   ```# lang runtime : lua```
-- [datum/2026/WIP/VIM-31.md](datum/2026/WIP/VIM-31.md)   ```# vimpage : vllm```
 - [datum/2026/WIP/VIM-51.md](datum/2026/WIP/VIM-51.md)   ```# vimpage_sgtr: singletron upgrade```
+- [datum/2026/WIP/VIM-53.md](datum/2026/WIP/VIM-53.md)   ```# vimpage_kuka: kubernetes operator```
 - [datum/2026/WIP/VIM-54.md](datum/2026/WIP/VIM-54.md)   ```# vimpage_gcat: git operator```
 
 ### 2 ON HOLD
 
+- [datum/2026/HOLD/APLE-8.md](datum/2026/HOLD/APLE-8.md)   ```# macos: ntfs-3g```
+- [datum/2026/HOLD/ARTE-20.md](datum/2026/HOLD/ARTE-20.md)   ```# uv : package```
+- [datum/2026/HOLD/ARTE-21.md](datum/2026/HOLD/ARTE-21.md)   ```# node_modules : flattening```
 - [datum/2026/HOLD/ASML-6.md](datum/2026/HOLD/ASML-6.md)   ```# heada : agent dispatcher```
+- [datum/2026/HOLD/CORTA-16.md](datum/2026/HOLD/CORTA-16.md)   ```# gemini-cli : localm```
 - [datum/2026/HOLD/DROID-3.md](datum/2026/HOLD/DROID-3.md)   ```# android : studio```
+- [datum/2026/HOLD/KITE-25.md](datum/2026/HOLD/KITE-25.md)   ```# cli : mistral-vibe```
 - [datum/2026/HOLD/KUBEX-3.md](datum/2026/HOLD/KUBEX-3.md)   ```# ISSUE : log query dashboard```
 - [datum/2026/HOLD/KUBEX-5.md](datum/2026/HOLD/KUBEX-5.md)   ```# jaeger : tracing system```
 - [datum/2026/HOLD/LEAF-30.md](datum/2026/HOLD/LEAF-30.md)   ```# Jupyter :```
+- [datum/2026/HOLD/MDOS-22.md](datum/2026/HOLD/MDOS-22.md)   ```# lang runtime : lua```
 - [datum/2026/HOLD/NJS-2.md](datum/2026/HOLD/NJS-2.md)   ```# GLORIA: run objectory```
+- [datum/2026/HOLD/VIM-31.md](datum/2026/HOLD/VIM-31.md)   ```# vimpage : vllm```
 
 ### 3 TO DO
 
@@ -80,7 +80,6 @@
 - [datum/2026/TODO/VIM-30.md](datum/2026/TODO/VIM-30.md)   ```# lmsh : console page```
 - [datum/2026/TODO/VIM-32.md](datum/2026/TODO/VIM-32.md)   ```# lmsh : instant promptia```
 - [datum/2026/TODO/VIM-48.md](datum/2026/TODO/VIM-48.md)   ```# fgxp: revise TUI```
-- [datum/2026/TODO/VIM-53.md](datum/2026/TODO/VIM-53.md)   ```# vimpage_kuka: kubernetes operator```
 
 ### 4 DONE
 
@@ -141,6 +140,7 @@
 - [datum/2026/DONE/DTUM-7.md](datum/2026/DONE/DTUM-7.md)   ```# pedrive : revision tracking```
 - [datum/2026/DONE/DTUM-8.md](datum/2026/DONE/DTUM-8.md)   ```# pedrive : revision picker```
 - [datum/2026/DONE/DTUM-9.md](datum/2026/DONE/DTUM-9.md)   ```# vimpage_pedr: pedrive on TUI```
+- [datum/2026/DONE/GGPU-10.md](datum/2026/DONE/GGPU-10.md)   ```# cuda: p1000```
 - [datum/2026/DONE/GGPU-3.md](datum/2026/DONE/GGPU-3.md)   ```# EXO : M2p2```
 - [datum/2026/DONE/GGPU-4.md](datum/2026/DONE/GGPU-4.md)   ```# gpustack : distributed inference```
 - [datum/2026/DONE/GGPU-5.md](datum/2026/DONE/GGPU-5.md)   ```# Geminide : Left and Right```
