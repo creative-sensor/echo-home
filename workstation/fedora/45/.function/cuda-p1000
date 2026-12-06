@@ -1,0 +1,120 @@
+#!/bin/bash
+# cuda-p1000: NVIDIA driver + CUDA runtime so llama.cpp (gmlama-cuda) runs on a Pascal GPU, Fedora 45.
+# Tested 2026-12-06 on phoebe-rein: HP Z2 Mini G4, Quadro P1000 (GP107GL, compute capability 6.1 = sm_61).
+#
+# Runtime only: no nvcc, nothing gets compiled. The GPU code comes with llama.cpp's prebuilt
+# bin-ubuntu-cuda-12.x release, deployed by workstation/lmstudio/gmlama/.function/artefact-ready.
+#
+#   driver       akmod-nvidia-580xx from RPM Fusion nonfree. 580 is the last NVIDIA branch with Pascal;
+#                the rpmfusion-nonfree-nvidia-driver repo Fedora enables carries 620+, which has no Pascal.
+#   runtime      cuda-cudart-12-9 + libcublas-12-9 (libcudart.so.12, libcublas.so.12, libcublasLt.so.12)
+#                from NVIDIA's fedora41 repo, NVIDIA's driver packages excluded. CUDA 12, because 13.x has
+#                no sm_61 and driver 580 stops at CUDA 13.0. Any 12.x runtime serves a llama.cpp cuda-12.x build.
+#   Secure Boot  OFF in the BIOS (HP: F10 > Advanced > Secure Boot Configuration > "Legacy Support Disable
+#                and Secure Boot Disable"). With it on, the module built here only loads once its akmods key
+#                is enrolled with mokutil at the console; this script does not do that.
+#
+# Run:    sudo bash cuda-p1000          (log: /var/log/cuda-p1000.log), then reboot.
+# Check:  nvidia-smi;  bash .function/artefact-ready (in gmlama);  $LOCAL_BIN/gmlama-cuda/llama-server --list-devices
+# Safe to run again: every step checks first.
+set -euo pipefail
+
+KVER=$(uname -r)
+FEDORA=$(rpm -E %fedora)
+CUDA_V=12.9
+LOG=/var/log/cuda-p1000.log
+
+[[ $EUID -eq 0 ]] || { echo "run as:  sudo bash $0" >&2; exit 1; }
+exec > >(tee -a "$LOG") 2>&1
+
+step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33mWARNING:\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*"; exit 1; }
+
+echo "---- $(date -u +%Y-%m-%dT%H:%M:%SZ)  cuda-p1000 on $(hostname), Fedora $FEDORA, kernel $KVER"
+
+step "GPU"
+gpu=$(lspci -nn | grep -i 'nvidia' || true)
+[[ -n $gpu ]] && echo "$gpu" || warn "no NVIDIA device in lspci"
+
+step "Secure Boot"
+sb=$(mokutil --sb-state 2>&1 || true)
+echo "$sb"
+if [[ $sb == *"SecureBoot enabled"* ]]; then
+  warn "Secure Boot is ON: turn it off in the BIOS before the reboot, or the nvidia module will not load
+         (unless its akmods key is enrolled: mokutil --import /etc/pki/akmods/certs/public_key.der)."
+fi
+
+step "No driver without Pascal installed (620+ from rpmfusion-nonfree-nvidia-driver)"
+cur=$(rpm -q akmod-nvidia kmod-nvidia xorg-x11-drv-nvidia 2>/dev/null | grep -v 'not installed' || true)
+if [[ -n $cur ]]; then
+  echo "$cur"
+  die "the current-branch driver is installed; it does not support Pascal. Remove it first."
+fi
+echo ok
+
+step "RPM Fusion nonfree (has the 580xx legacy driver)"
+if rpm -q rpmfusion-nonfree-release >/dev/null 2>&1; then
+  rpm -q rpmfusion-nonfree-release
+else
+  dnf install -y "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$FEDORA.noarch.rpm"
+fi
+
+step "NVIDIA 580xx driver (akmod), kernel-devel pinned to the running $KVER"
+# kernel-devel-matched pinned: akmods requires it, and unpinned dnf picks the newest one,
+# which drags in a bare kernel-core of a newer kernel.
+dnf install -y akmod-nvidia-580xx xorg-x11-drv-nvidia-580xx-cuda \
+  "kernel-devel-$KVER" "kernel-devel-matched-$KVER"
+
+step "Build the nvidia module for $KVER (a few minutes)"
+akmods --force --kernels "$KVER" || true
+ver=$(modinfo -k "$KVER" -F version nvidia 2>/dev/null || true)
+echo "nvidia module: ${ver:-none}"
+[[ $ver == 580.* ]] || die "nvidia 580 module not built for $KVER; see /var/cache/akmods/nvidia-580xx/*.failed.log"
+
+step "nouveau blacklisted on the kernel command line"
+args=$(grubby --info="/boot/vmlinuz-$KVER" | grep '^args' || true)
+if [[ $args != *modprobe.blacklist=*nouveau* ]]; then
+  grubby --update-kernel=ALL --args="rd.driver.blacklist=nouveau modprobe.blacklist=nouveau"
+  args=$(grubby --info="/boot/vmlinuz-$KVER" | grep '^args' || true)
+fi
+echo "$args"
+
+step "NVIDIA CUDA repo (fedora41, CUDA $CUDA_V runtime only, driver packages excluded)"
+cat > /etc/yum.repos.d/cuda-fedora41-x86_64.repo <<'EOF'
+# NVIDIA's CUDA repo for Fedora 41, used on Fedora 45 for the CUDA 12.9 runtime only:
+# 12.x is the last CUDA with sm_61 (Quadro P1000). The driver comes from RPM Fusion
+# (akmod-nvidia-580xx), so NVIDIA's driver packages are excluded here.
+[cuda-fedora41-x86_64]
+name=NVIDIA CUDA fedora41 (toolkit only)
+baseurl=https://developer.download.nvidia.com/compute/cuda/repos/fedora41/x86_64
+enabled=1
+gpgcheck=1
+gpgkey=https://developer.download.nvidia.com/compute/cuda/repos/fedora41/x86_64/D42D0685.pub
+excludepkgs=nvidia-*,kmod-nvidia*,dkms-nvidia*,cuda-drivers*,libnvidia-*,libxnvctrl*
+EOF
+echo /etc/yum.repos.d/cuda-fedora41-x86_64.repo
+
+step "CUDA $CUDA_V runtime for llama.cpp: cudart + cuBLAS"
+dnf install -y "cuda-cudart-${CUDA_V/./-}" "libcublas-${CUDA_V/./-}"
+ldconfig
+cache=$(ldconfig -p)
+for lib in libcudart.so.12 libcublas.so.12 libcublasLt.so.12; do
+  hit=$(grep -m1 -F "	$lib (" <<<"$cache" || true)
+  [[ -n $hit ]] || die "$lib not in the linker cache (ldconfig -p)"
+  echo "$hit"
+done
+
+step "Summary"
+echo "driver  : $(rpm -q akmod-nvidia-580xx xorg-x11-drv-nvidia-580xx-cuda | tr '\n' ' ')"
+echo "module  : nvidia $ver for $KVER"
+echo "runtime : $(rpm -q "cuda-cudart-${CUDA_V/./-}" "libcublas-${CUDA_V/./-}" | tr '\n' ' ')"
+echo "secure  : $sb"
+cat <<'EOF'
+
+NEXT:
+  1. Secure Boot off in the BIOS if it is still on, then: sudo reboot
+  2. nvidia-smi                                   (the GPU, driver 580.x)
+  3. cd ~/echo-home/workstation/lmstudio/gmlama && bash .function/artefact-ready
+  4. $LOCAL_BIN/gmlama-cuda/llama-server --list-devices      (CUDA0: Quadro P1000)
+EOF

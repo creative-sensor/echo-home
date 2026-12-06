@@ -107,7 +107,7 @@ if [[ "$gml_describe" == GPU/* ]]; then
     cd "$LOCAL_BIN/gmlama-$GPU_TYPE/$llamacpp_version" || exit 1
 
     if [[ "$GPU_TYPE" == cuda ]]; then
-        ./llama-server.exe \
+        ./llama-server \
             -m "$GMLBASE/$gml_model" \
             $gml_params \
             $gpu_dev
