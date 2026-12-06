@@ -51,33 +51,6 @@ if exists('g:neovide')
   set guifont=Cascadia\ Mono:h12
 endif
 
-"-------- [PLUGIN / VUNDLE] --------
-set nocompatible              " be iMproved, required
-filetype off                  " required
-set rtp+=~/.vim/bundle/Vundle.vim
-call vundle#begin()
-Plugin 'VundleVim/Vundle.vim'
-        "Plugin Manager
-Plugin 'thaerkh/vim-workspace'
-        "Workspace
-Plugin 'jreybert/vimagit'
-        "Git workflow
-Plugin 'tpope/vim-fugitive'
-        "Git commands
-Plugin 'junegunn/gv.vim'
-        "Git browser
-Plugin 'lifepillar/vim-solarized8'
-        "Colorscheme
-Plugin 'jlanzarotta/bufexplorer'
-        "Buffer Explorer
-Plugin 'Einenlum/yaml-revealer'
-        "echo yaml path'
-Plugin 'pedrohdz/vim-yaml-folds'
-Plugin 'Yggdroot/indentLine'
-Plugin 'hashivim/vim-terraform'
-Plugin 'equal-l2/vim-base64'
-call vundle#end()            " required
-filetype plugin indent on    " required
 
 "-------- [PLUGIN / VIM-PLUG] --------
 source ~/.vim/vim-plug/plug.vim
