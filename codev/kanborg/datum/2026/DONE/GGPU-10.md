@@ -8,6 +8,7 @@ https://github.com/creative-sensor/echo-home/commit/eb6a8ded60dcf37966ce47d7ced4
 
 
 ### 2 NOTES
+session 'for master: https://github.com/creative-sensor/echo-home/commit/198e7eb11566ca97d64abc10e731228b02c08dba'
 
 
 ### 3 TEST/VERIFICATION
