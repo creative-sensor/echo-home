@@ -1,0 +1,154 @@
+#!/bin/bash
+# probe [name ...|all]: preview what artefact-readi does for entries of .properd/artefacts.yaml, installs nothing
+#   + install    not on this host: readi installs it
+#   ^ upgrade    on this host older: readi force-upgrades it (the install needs it newer, or it is in the way)
+#   = installed  on this host: readi leaves it as it is
+#   . unused     not on this host and not needed here (an installed package covers it)
+#   downloaded   ./artefacts/<name>/ or a flat rpm: readi's own pick (rpm only, offline)
+#   not yet      the same preview from the repos (dnf), for what artefact-geti would download
+
+source "$(dirname "$(readlink -f "$0")")/artefact-readi"	# pick, ARTIFACT_DIR, ARTIFACT_YSON, ...
+NAME=${1:-all}
+TREE_OPTS="--resolve --alldeps --setopt=install_weak_deps=False"	# as artefact-geti
+
+if [[ -t 1 && -z $NO_COLOR ]] ; then
+	C_INS=$'\e[32m' C_UPG=$'\e[33m' C_HAVE=$'\e[90m' C_UNUSED=$'\e[36m' C_ERR=$'\e[31m' C_B=$'\e[1m' C_0=$'\e[0m'
+fi
+KINDS="install upgrade installed unused"
+declare -A LABEL=([install]="+ install  " [upgrade]="^ upgrade  " [installed]="= installed" [unused]=". unused   ")
+declare -A COLOR=([install]=$C_INS [upgrade]=$C_UPG [installed]=$C_HAVE [unused]=$C_UNUSED)
+declare -A HAVE	# name.arch -> "version-release.arch ..." installed
+while read -r na vra ; do
+	HAVE[$na]+="${HAVE[$na]:+ }$vra"
+done < <(rpm -qa --qf '%{NAME}.%{ARCH} %{VERSION}-%{RELEASE}.%{ARCH}\n')
+
+# show name version where requires picked nevra...: one list, grouped and coloured by kind
+#   picked: " nevra nevra " readi installs; requires: direct requirements of the package itself
+function show (){
+	local name=$1 version=$2 where=$3 requires=$4 picked=$5 nevra na kind
+	shift 5
+	local -A rows count
+	for nevra in "$@" ; do
+		na=${nevra%-*-*}.${nevra##*.}
+		if [[ $picked == *" $nevra "* ]] ; then
+			kind=install
+			test -n "${HAVE[$na]}" && kind=upgrade
+		elif test -n "${HAVE[$na]}" ; then
+			kind=installed
+		else
+			kind=unused
+		fi
+		local note=
+		if [[ -n ${HAVE[$na]} && " ${HAVE[$na]} " != *" ${nevra#${na%.*}-} "* ]] ; then
+			note="  (installed ${HAVE[$na]}"
+			test $kind = installed && note+=", kept"
+			note+=")"
+		fi
+		rows[$kind]+="  ${COLOR[$kind]}${LABEL[$kind]}  $nevra$note$C_0"$'\n'
+		count[$kind]=$((${count[$kind]:-0} + 1))
+	done
+	echo "$C_B$name $version$C_0  $where"
+	test -n "$requires" && echo "  requires: $requires"
+	for kind in $KINDS ; do
+		printf '%s' "${rows[$kind]}"
+	done
+	local sum=
+	for kind in $KINDS ; do
+		sum+="${sum:+, }${COLOR[$kind]}${count[$kind]:-0} ${kind}$C_0"
+	done
+	echo "  $# rpms: $sum"
+}
+
+function requires_of (){	# requires_of rpm_file | requires_of --repo spec
+	if [[ $1 == --repo ]] ; then
+		dnf repoquery -q --requires "$2" 2>/dev/null
+	else
+		rpm -qp --nosignature --requires "$1" 2>/dev/null
+	fi | grep -v '^rpmlib(' | sort -u | paste -sd, - | sed 's/,/, /g'
+}
+
+function probe (){
+	local name=$1
+	if [[ $(yq -r "has(\"$name\")" $ARTIFACT_YSON) != true ]] ; then
+		echo "$C_ERR$name: not in $ARTIFACT_YSON$C_0" >&2
+		return 1
+	fi
+	local version=$(yq -r ".[\"$name\"][0] // \"\"" $ARTIFACT_YSON)
+	local spec=$(yq -r ".[\"$name\"][1] // \"\"" $ARTIFACT_YSON)
+	local suffix=$(yq -r ".[\"$name\"][2].suffix // \"\"" $ARTIFACT_YSON)
+	if test -n "$suffix" ; then
+		echo "$C_B$name$C_0  suffix $suffix: not an rpm, nothing to probe"
+		return 0
+	fi
+	local pinned="pinned"
+	if test -z "$version" ; then
+		version=$(dnf repoquery -q --latest-limit=1 --arch=$(uname -m),noarch --qf '%{version}-%{release}.%{arch}\n' $name | head -1)
+		if test -z "$version" ; then
+			echo "$C_ERR$name: not pinned and not found in the enabled repos$C_0" >&2
+			return 1
+		fi
+		pinned="not pinned, artefact-geti would take this"
+		spec=
+	fi
+	test -z "$spec" && spec=$name-$version
+	local rpm=$name-$version.rpm tree=$ARTIFACT_DIR/$name flat=$ARTIFACT_DIR/$name-$version.rpm
+	local already=
+	rpm -q --quiet $name-$version && already=1
+	local picked= err= f rc=0 errf
+
+	if test -f $tree/$rpm ; then	# downloaded tree: readi's pick
+		if test -z "$already" ; then
+			errf=$(mktemp)
+			picked=$(pick $tree $tree/$rpm 2>$errf) || err=$(grep -v '^error: Failed' $errf)
+			rm -f $errf
+		fi
+		show $name $version "$tree/ ($pinned)" "$(requires_of $tree/$rpm)" " $(for f in $picked ; do echo -n "$(basename $f .rpm) " ; done)" \
+			$(rpm -qp --nosignature --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' $tree/*.rpm 2>/dev/null)
+	elif test -f $flat && test -z "$(requires_of $flat)" ; then	# downloaded, no dependency
+		show $name $version "$flat (no dependency, $pinned)" "" " $(test -z "$already" && echo "$name-$version") " $name-$version
+	else	# not downloaded (or only a flat copy of a package with dependencies): ask the repos
+		local all host
+		all=$(dnf download -q $TREE_OPTS --url $spec 2>/dev/null | sed 's|.*/||; s|\.rpm$||' | sort -u)
+		if test -z "$all" ; then
+			echo "$C_ERR$name: $spec not available in the enabled repos$C_0" >&2
+			return 1
+		fi
+		test -z "$already" && host=$(dnf download -q --resolve --setopt=install_weak_deps=False --url $spec 2>/dev/null | sed 's|.*/||; s|\.rpm$||')
+		local where="not downloaded, from the repos ($pinned)"
+		test -f $flat && where="only the flat $flat is downloaded, from the repos ($pinned)"
+		show $name $version "$where" "$(requires_of --repo $spec)" " $(echo $host) " $(printf '%s\n' $all $host | sort -u)
+		if [[ $(wc -w <<< "$all") == 1 ]] ; then
+			echo "  artefact-geti: no dependency, $flat"
+		else
+			echo "  artefact-geti: dependency tree in $tree/"
+			test -f $flat && echo "  artefact-readi until then: uses the flat $flat alone"
+		fi
+	fi
+
+	if test -n "$already" ; then
+		echo "  artefact-readi: $version already installed, skipped"
+	elif test -n "$err" ; then
+		echo "$C_ERR  artefact-readi: cannot install it from $tree/, rpm says:"
+		echo "$err$C_0"
+		rc=1
+	elif test -f $tree/$rpm ; then
+		echo "  artefact-readi: installs $(wc -w <<< "$picked") rpms from $tree/"
+	elif test -f $flat && test -z "$(requires_of $flat)" ; then
+		echo "  artefact-readi: installs $flat"
+	else
+		echo "  artefact-readi, after artefact-geti: installs $(wc -w <<< "$host") rpms"
+	fi
+	return $rc
+}
+
+if [[ "$NAME" == all ]] ; then
+	LIST=$(yq -r 'keys | .[]' $ARTIFACT_YSON)
+else
+	LIST="$*"
+fi
+rc=0
+for i in $LIST ; do
+	probe $i || rc=1
+	echo
+done
+exit $rc
