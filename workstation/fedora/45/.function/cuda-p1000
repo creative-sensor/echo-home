@@ -13,9 +13,13 @@
 #   Secure Boot  OFF in the BIOS (HP: F10 > Advanced > Secure Boot Configuration > "Legacy Support Disable
 #                and Secure Boot Disable"). With it on, the module built here only loads once its akmods key
 #                is enrolled with mokutil at the console; this script does not do that.
+#   Desktop      GNOME renders on the Intel GPU (udev tag mutter-device-preferred-primary on i915). The BIOS
+#                boots on the NVIDIA card (boot_vga=1), and mutter takes the boot VGA GPU even with the monitor
+#                on an Intel port: on phoebe-rein that cost ~470 MiB of the P1000's 4 GB. Skipped without i915.
 #
 # Run:    sudo bash cuda-p1000          (log: /var/log/cuda-p1000.log), then reboot.
-# Check:  nvidia-smi;  bash .function/artefact-ready (in gmlama);  $LOCAL_BIN/gmlama-cuda/llama-server --list-devices
+# Check:  nvidia-smi (no gnome-shell);  bash .function/artefact-ready (in gmlama);
+#         $LOCAL_BIN/gmlama-cuda/llama-server --list-devices
 # Safe to run again: every step checks first.
 set -euo pipefail
 
@@ -105,16 +109,33 @@ for lib in libcudart.so.12 libcublas.so.12 libcublasLt.so.12; do
   echo "$hit"
 done
 
+step "GNOME on the Intel GPU, the NVIDIA card left to CUDA"
+RULE=/etc/udev/rules.d/61-mutter-primary-gpu.rules
+if ls -d /sys/bus/pci/drivers/i915/0000:* >/dev/null 2>&1; then
+  cat > "$RULE" <<'EOF'
+# GNOME (mutter) renders on the Intel GPU instead of the boot-VGA NVIDIA card, which stays free
+# for CUDA (llama.cpp). Written by echo-home workstation/fedora/45/.function/cuda-p1000.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="i915", TAG+="mutter-device-preferred-primary"
+EOF
+  udevadm control --reload
+  desktop="Intel (i915) from the next boot: $RULE"
+else
+  desktop="no i915 GPU: GNOME keeps rendering on the NVIDIA card"
+fi
+echo "$desktop"
+
 step "Summary"
 echo "driver  : $(rpm -q akmod-nvidia-580xx xorg-x11-drv-nvidia-580xx-cuda | tr '\n' ' ')"
 echo "module  : nvidia $ver for $KVER"
 echo "runtime : $(rpm -q "cuda-cudart-${CUDA_V/./-}" "libcublas-${CUDA_V/./-}" | tr '\n' ' ')"
 echo "secure  : $sb"
+echo "desktop : $desktop"
 cat <<'EOF'
 
 NEXT:
   1. Secure Boot off in the BIOS if it is still on, then: sudo reboot
-  2. nvidia-smi                                   (the GPU, driver 580.x)
+  2. nvidia-smi                                   (the GPU, driver 580.x; no gnome-shell in its list)
+     journalctl -b | grep 'selected as primary'   (the i915 card)
   3. cd ~/echo-home/workstation/lmstudio/gmlama && bash .function/artefact-ready
   4. $LOCAL_BIN/gmlama-cuda/llama-server --list-devices      (CUDA0: Quadro P1000)
 EOF
