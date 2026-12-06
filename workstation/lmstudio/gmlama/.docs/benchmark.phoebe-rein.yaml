@@ -1,0 +1,46 @@
+# Decode/prefill benchmark of the CUDA build on phoebe-rein (Quadro P1000), for the NAMED service GPU/SNCU_1000.
+# Measured 2026-12-06 (UTC). Only the KV cache type and flash attention were varied.
+
+host:
+  name: phoebe-rein
+  machine: HP Z2 Mini G4 Workstation, i7-8700 (6 cores / 12 threads), 46 GB RAM, Fedora 45, kernel 7.2.11-300.fc45
+  gpu: Quadro P1000 Mobile (GP107GLM), sm_61, 4 GB, 4 SMs. GNOME runs on the Intel UHD 630, so the P1000 is CUDA only
+  driver: akmod-nvidia-580xx 580.196.07 (supports up to CUDA 13.0)
+  cuda_runtime: 12.9 (cuda-cudart-12-9, libcublas-12-9), set up by workstation/fedora/45/.function/cuda-p1000
+  llama_cpp: b11480 (d6cf9acb2) bin-ubuntu-cuda-12.8 in $LOCAL_BIN/gmlama-cuda
+
+model:
+  file: google/gemma-4-E4B-it-qat-q4_0-gguf/gemma-4-E4B_q4_0-it.gguf
+  size: 4.79 GiB, 7.46 B params, arch gemma4, 42 layers (the last 18 reuse KV), SWA 512
+  on_gpu: 2696 MiB = 42 layers 2118 MiB Q4_0 + token_embd/output (tied) 525 MiB Q6_K + per_layer_model_proj 52.5 MiB F16
+  on_cpu: per_layer_token_embd 2205 MiB Q6_K (a row lookup per token, no matmul)
+  ngl: -ngl 42 = output layer + 41 repeating layers on GPU, blk.0 on CPU ("offloaded 42/43 layers").
+       -ngl all = 43/43, about 80 MiB more VRAM, same decode speed.
+
+bench:
+  command: llama-bench -m $M -dev CUDA0 -ngl 99 -b 256 -ub 256 -fa <fa> -ctk <kv> -ctv <kv> -p 512 -n 64 -d 0,2048 -r 3
+  unit: tokens/s, mean of 3. tg = decode, pp = prefill, d2048 = with 2048 tokens already in context
+  results:
+    - { kv: q4_0, fa: on,  tg64: 13.10, tg64_d2048: 12.07, pp512: 227.40, pp512_d2048: 187.24, peak_vram_mib: 3164 }
+    - { kv: q8_0, fa: on,  tg64: 13.20, tg64_d2048: 12.18, pp512: 226.65, pp512_d2048: 186.16, peak_vram_mib: 3180 }
+    - { kv: f16,  fa: on,  tg64: 13.50, tg64_d2048: 13.11, pp512: 228.50, pp512_d2048: 188.13, peak_vram_mib: 3210 }
+    - { kv: f16,  fa: off, tg64: 12.70, tg64_d2048: 10.77, pp512: 241.80, pp512_d2048: 219.91, peak_vram_mib: 3212 }
+
+server_check:
+  setup: llama-server with the SNCU_1000 settings, -ctk f16 -ctv f16 -fa on -ngl all -c 8192, temp 0
+  vram: 3026 MiB loaded, about 3144 MiB while decoding
+  decode: 13.36 t/s (74.9 ms/token) on a short prompt, 12.60 t/s (79.4 ms/token) after a 2168-token prompt
+  before: q4_0 KV in real use gave 10.3-11.2 t/s at 1-3k-token prompts, 12.98 t/s (77.0 ms/token) on a short one
+
+findings:
+  - Decode is limited by the GPU's compute. nvidia-smi dmon shows SM 99% and memory 50% while decoding, so the CPU is
+    not the bottleneck. -ngl, threads and sampler settings cannot raise it.
+  - f16 KV with flash attention is the fastest decode, and it holds up with longer context (13.11 vs 12.07 t/s at d2048).
+    On sm_61, dequantizing a q4_0/q8_0 KV cache costs more than the bandwidth it saves. It uses only 46 MiB more VRAM than q4_0.
+  - Flash attention off: prefill is 6-17% faster, but decode is slower and falls off with context (10.77 t/s at d2048).
+  - About 13.5 t/s is the most this card gets from this model, below the Fast4 tier's TPS 16 (inference-rate.yaml).
+
+recommended:
+  SNCU_1000: replace -ctk q4_0 -ctv q4_0 with -ctk f16 -ctv f16 and keep -fa on -ngl all.
+             Slots saved with a q4_0 cache may not load after the change.
+  untested: ngram speculative decoding, requantizing the output tensor, gemma-4-E2B
