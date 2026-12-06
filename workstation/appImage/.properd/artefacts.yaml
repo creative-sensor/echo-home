@@ -1,6 +1,6 @@
 nvim: [ 0.11.6 , "https://github.com/neovim/neovim/releases/download/v0.11.6/nvim-linux-x86_64.appimage" , {"suffix":"appImage"} ]
 vim: [ 9.2.1225 , "https://github.com/vim/vim-appimage/releases/download/v9.2.1225/Vim-v9.2.1225.glibc2.34-x86_64.AppImage" , {"suffix":"appImage"} ]
-neovide: [ 0.15.0 , "https://github.com/neovide/neovide/releases/download/0.15.0/neovide.AppImage" , {"suffix":"appImage"} ]
+neovide: [ 0.16.2 , "https://github.com/neovide/neovide/releases/download/0.16.2/neovide.AppImage" , {"suffix":"appImage"} ]
 marktext: [ 0.19.1 , "https://github.com/marktext/marktext/releases/download/v0.19.1/marktext-linux-0.19.1.AppImage", {"suffix":"appImage"} ]
 drawio: [ 26.1.1 , "https://github.com/jgraph/drawio-desktop/releases/download/v26.1.1/drawio-x86_64-26.1.1.AppImage", {"suffix":"appImage"} ]
 OpenLens: [ 6.5.2 , "https://github.com/MuhammedKalkan/OpenLens/releases/download/v6.5.2-366/OpenLens-6.5.2-366.x86_64.AppImage", {"suffix":"appImage"} ]
