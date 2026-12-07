@@ -8,3 +8,4 @@ abacus: [0.8.5, "https://github.com/empero-org/abacus/releases/download/v0.8.5/a
 pip: [3.9, "https://bootstrap.pypa.io/pip/3.9/get-pip.py", {"suffix": "py"}]
 opencode: [1.19.6, "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz", {"suffix": "tar.gz"}]
 btop: [1.4.8, "https://github.com/aristocratos/btop/releases/download/v1.4.8/btop-x86_64-unknown-linux-musl.tar.gz", {"suffix": "tar.gz"}]
+kubectl: [ 1.37.3, "https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl", {"suffix": "linux"}]

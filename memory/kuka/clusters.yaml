@@ -1,0 +1,14 @@
+# kuka's clusters: name -> a kubeconfig context. This file stays on this machine (mode 600). kuka keeps no
+# credentials: kubectl and helm read them from the kubeconfig (kubeconfig: omitted = $KUBECONFIG / ~/.kube/config).
+#   context     the kubeconfig context                namespace  the default namespace of kuka's commands
+#   guard       normal: writes ask y / n / a · prod: every write asks y / n, every time · readonly: no writes
+#   watch       the monitor looks at it (===mon + / - <name>)  ·  auto: read its resources when kuka starts
+#   backup      {every: 1d, keep: 7, namespaces: [shop], secrets: false}   scheduled namespace backups
+#   minikube    <profile>: a minikube profile in a docker / podman container (kuka finds them by itself at each
+#               start): kuka asks docker where its API is now and writes its own kubeconfig for it (kube/<profile>
+#               .kubeconfig: minikube's certificate files by path); a stopped container is started on use (docker
+#               start) unless start: false; minikube: off keeps an entry out of it (--no-minikube: no detection)
+#   minikube: {context: minikube, namespace: default, guard: normal, watch: true, auto: true}
+#   prod-eu:  {context: "arn:aws:eks:eu-west-1:123:cluster/prod", kubeconfig: ~/.kube/config.prod, guard: prod}
+clusters:
+  minikube: {}

@@ -7,13 +7,16 @@
 # ---- ARTEFACTS.end ----
 
 # ---- MEMORY ----
+Documents/logixa/*
 memory/llamark/*
 !memory/llamark/llamark*
+memory/catls/*
 memory/dbxa/*
 memory/gcat/*
 memory/gml8/*
 memory/ptrm/*
 memory/gddr9b/*
 memory/hbmx/*
+memory/kuka/*
 
 # ---- MEMORY.end ----
