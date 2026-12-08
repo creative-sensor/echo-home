@@ -1,5 +1,10 @@
 #!/bin/bash -x
 
 ARTEFACT_DIR=${ARTEFACT_DIR:-artefacts}
-cp $ARTEFACT_DIR/minikube $LOCAL_BIN/
-chmod +x $LOCAL_BIN/minikube
+if [[ "${OS,,}" == *"windows"* ]]; then
+  cp $ARTEFACT_DIR/minikube.exe $LOCAL_BIN/
+  chmod +x $LOCAL_BIN/minikube.exe
+else
+  cp $ARTEFACT_DIR/minikube $LOCAL_BIN/
+  chmod +x $LOCAL_BIN/minikube
+fi

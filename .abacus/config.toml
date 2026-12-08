@@ -46,6 +46,13 @@ model = "1"
 protocol = "chat-completions"
 allow_fallbacks = true
 
+[profiles.8079]
+name = "GML8W-xH"
+base_url = "http://localhost:8079/v1"
+model = "1"
+protocol = "chat-completions"
+allow_fallbacks = true
+
 [ui]
 permission_mode = "always-approve"
 vim_mode = true

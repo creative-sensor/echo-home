@@ -4,6 +4,10 @@ ARTEFACT_DIR=${ARTEFACT_DIR:-artefacts}
 mkdir -p $ARTEFACT_DIR
 
 set -x
-curl -Lo $ARTEFACT_DIR/minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64 \
-  && chmod +x $ARTEFACT_DIR/minikube
-
+if [[ "${OS,,}" == *"windows"* ]]; then
+  curl -Lo $ARTEFACT_DIR/minikube.exe https://storage.googleapis.com/minikube/releases/latest/minikube-windows-amd64.exe \
+    && chmod +x $ARTEFACT_DIR/minikube.exe
+else
+  curl -Lo $ARTEFACT_DIR/minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64 \
+    && chmod +x $ARTEFACT_DIR/minikube
+fi
