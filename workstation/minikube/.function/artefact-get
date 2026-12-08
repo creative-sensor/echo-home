@@ -1,13 +1,20 @@
 #!/bin/bash
 
-ARTEFACT_DIR=${ARTEFACT_DIR:-artefacts}
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PROJECT_ROOT="$SCRIPT_DIR/.."
+[ -f "$PROJECT_ROOT/.properd/VARSET" ] && source "$PROJECT_ROOT/.properd/VARSET"
+
+ARTEFACT_DIR=${ARTEFACT_DIR:-$PROJECT_ROOT/artefacts}
 mkdir -p $ARTEFACT_DIR
 
 set -x
+VERSION=${VERSION:-latest}
 if [[ "${OS,,}" == *"windows"* ]]; then
-  curl -Lo $ARTEFACT_DIR/minikube.exe https://storage.googleapis.com/minikube/releases/latest/minikube-windows-amd64.exe \
-    && chmod +x $ARTEFACT_DIR/minikube.exe
+  FILENAME="minikube-$VERSION.exe"
+  URL="https://storage.googleapis.com/minikube/releases/$VERSION/minikube-windows-amd64.exe"
 else
-  curl -Lo $ARTEFACT_DIR/minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64 \
-    && chmod +x $ARTEFACT_DIR/minikube
+  FILENAME="minikube-$VERSION"
+  URL="https://storage.googleapis.com/minikube/releases/$VERSION/minikube-linux-amd64"
 fi
+
+curl -Lo "$ARTEFACT_DIR/$FILENAME" "$URL" && chmod +x "$ARTEFACT_DIR/$FILENAME"

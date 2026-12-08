@@ -1,10 +1,19 @@
 #!/bin/bash -x
 
-ARTEFACT_DIR=${ARTEFACT_DIR:-artefacts}
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+PROJECT_ROOT="$SCRIPT_DIR/.."
+[ -f "$PROJECT_ROOT/.properd/VARSET" ] && source "$PROJECT_ROOT/.properd/VARSET"
+
+ARTEFACT_DIR=${ARTEFACT_DIR:-$PROJECT_ROOT/artefacts}
+VERSION=${VERSION:-latest}
+
 if [[ "${OS,,}" == *"windows"* ]]; then
-  cp $ARTEFACT_DIR/minikube.exe $LOCAL_BIN/
-  chmod +x $LOCAL_BIN/minikube.exe
+  SOURCE_FILE="$ARTEFACT_DIR/minikube-$VERSION.exe"
+  DEST_FILE="$LOCAL_BIN/minikube.exe"
 else
-  cp $ARTEFACT_DIR/minikube $LOCAL_BIN/
-  chmod +x $LOCAL_BIN/minikube
+  SOURCE_FILE="$ARTEFACT_DIR/minikube-$VERSION"
+  DEST_FILE="$LOCAL_BIN/minikube"
 fi
+
+cp "$SOURCE_FILE" "$DEST_FILE"
+chmod +x "$DEST_FILE"
