@@ -1,0 +1,163 @@
+"-------- [XPFI] a free general-purpose agent: base · journeys · sub-contexts · evidence · retros · Memgraph --------
+" xpfi works on the local LLM, one JSON action per turn. Its home is BASE, with a conversation of its own (gb, or a
+" click on BASE): a casual chat at home. xpfi handles a line there at once, in at most 3 turns (a look, a lookup, a
+" small fix in the base; beside a journey at work); a bigger job gets a suggested JOURNEY: ==== (or y) launches it,
+" ==== <goal> launches yours (queued when one is at work); so does an event (a file dropped into events/inbox/).
+" What was said at base within the last hour (16 entries at most) goes into a new journey's situation.
+" xpfi keeps the base: pocket, equipment, navigation, and RESOURCE: every endpoint it used in a task (URLs, APIs,
+" repositories, databases), classified by xpfi as base/resource/<class>/<instance>.md and recalled for later tasks.
+" A journey is a context c<n>: xpfi perceives the situation (your words, the folder you typed from, the machine,
+" its pocket notes and equipment, earlier journeys that look alike) and sets the context's title to the objective it
+" sees. It plans a FLAT LIST of steps, each with a turn estimate: the plan and its budget come to YOU first (y go ·
+" y 20 go with 20 turns · n no · your words change the plan; --approve-timeout 60 s, counted down in XPFI's header,
+" then the plan waits: y in its console starts it). Then it walks the plan, a pick at a time: each step it delves into
+" becomes a sub-context
+" c<n>.<k> (a session, a trial and error, collecting facts, a dead end, a lesson) with a turn quota it chose (≤
+" --quota-max). Inside, it does whatever helps: shell commands, peeks into files (a range, a grep, the tail), writes,
+" fetches, notes, lessons, its tools and documents, recall. It may give a step up early or late, and it has ONE last
+" chance to extend the quota when a simple step turned out bigger but worth it (within the approved budget; more
+" turns than you approved: xpfi asks you, and no answer in time is a no).
+" Every action is evidence: memory/xpfi/c<n>/c<n>.<k>/files/e<j>-<action>-<words>.<ext> (the log, the output, the
+" data made), a node in Memgraph. An output under about half the LLM's context comes inline; a bigger one comes as
+" its path, its first lines and its real last lines, and xpfi peeks at the part it needs.
+" A step ends with a RETRO: +1 / 0 / -1 (how much it mattered to the objective) and a short directive. Back at the
+" context level the plan shows each item's event and result or retro, never its turns: the pick prompt is built fresh
+" each time, so a long journey carries no luggage. xpfi picks the next item in any order, adds, revises or drops
+" items, and opens new steps while others are still todo. It ends with the answer and ⌂ goes back to base.
+" You steer in the context's own console (↪ c3 prompt), never a new journey there: a line while it works is read at
+" its next turn; on an idle context it resumes the plan it has (the estimate comes to you again); c3.2: <text> or
+" #2 <text> is for that item only; ===d 2 delve into item 2 next; ===gu give up the step at work.
+" Databases are a special case: dbxa's whole engine (connections, SCHEMA, !queries, explain, bench, containers,
+" incidents, backups) is there when a step is about a database; its turns then also get db / container actions.
+" Approvals: shell commands that only read run at once; writes ask y / n / a (a: always that command head, that
+" folder, that host); destructive ones (rm, sudo, kill, force pushes, prunes …) ask y / n every time; files go freely
+" into the sub-context's own files/. Every command lands in audit.jsonl. The pocket may hold secrets: its text never
+" goes into the graph, the journal or the trace.
+" Memory: ~/echo-home/memory/xpfi (XPFI_HOME)
+"         base/pocket/<notes>                      yours: tips, tricks, memos, a survival guide (xpfi reads them)
+"         base/equipment/tool/<name>.yaml          xpfi's tools (shell or queries, {params}, versioned)
+"         base/equipment/document/<name>.md        documents (old versions in .versions/) · schema/ · connections.yaml
+"         base/navigation/trail/<name>.yaml        trails between context points (xpfi's or yours)
+"         base/navigation/context-to-recall/       points worth coming back to
+"         base/resource/<class>/<instance>.md      endpoints xpfi used (what, how, uses; "## Notes" is yours) ·
+"                                                  .registry.json (masked: never a password or a token)
+"         base/chat/chat.jsonl, files/             the base conversation and the evidence of its actions
+"         base/cop.jsonl                           the COP's live report (never a pocket text)
+"         c<n>/card.yaml, console.jsonl, trace.jsonl · c<n>/c<n>.<k>/sub.yaml, files/ · events/inbox, events/done ·
+"         console.jsonl (the base console) · state.yaml · journal.jsonl → Memgraph · audit.jsonl
+"         Memgraph bolt://127.0.0.1:7687 (labels :Xpfi…, space xpfi: XpfiContext -PLANS-> XpfiSub -NEXT-> XpfiSub,
+"         -EVIDENCE-> XpfiEvidence, XpfiEvent -DISPATCHED->, XpfiTrail -WALKS->, NAVIGATED / RECALLS between
+"         points: what navigation follows when a later journey looks like an earlier one; XpfiSub / XpfiBase
+"         -ACCESSED-> XpfiResource).
+" Code: ~/echo-home/.vim/mimd/xpfi — xpfi.lua · xpfi.py (panes) · xpfi_journey.py (perceive, plan, delve, retro,
+"       evidence, base, events) · xpfi_base.py (the base chat, RESOURCE) · xpfi_core.py (memory + agent) · xpfi_db.py ·
+"       xpfi_render.py · xpfi_graph.py ·
+"       xpfi_llm.py · xpfi_iface.py · xpfi_ops.py (containers, incidents, backups)
+let g:xpfi_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
+let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
+"let g:xpfi_args = ['--port', 'gml8']                                   " the LLM gml8 provides (its bus), else LMSH_PORT
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--quota', '8']       " a step's default turn quota (6)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--quota-max', '16']  " the biggest quota xpfi may give (12)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--extend', '8']      " turns the one extension adds at most (6)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--approve-timeout', '120'] " seconds to approve a plan (60)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--budget', '60']     " the most turns xpfi may add at once (36)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--picks', '24']      " context-level decisions per request (16)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--inline', '6000']   " output chars attached as is (0: ~half n_ctx)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--events', 'ask']    " events wait for you (auto; off)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--cwd', '~/work']    " the folder journeys work in (where you type)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--shell-timeout', '300'] " seconds a command may run (120)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']        " no LLM thinking (faster turns)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '-y']                " writes without asking (not destructive ones)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-memgraph']     " the journal only
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--monitor', '30']   " watch database containers every 30 s (0: off)
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--console-lines', '5000'] " console lines loaded (2000; gH: all)
+"let g:xpfi_bottom_height = 0.32         " XPFI / LLM / IFACE row: rows, or a fraction of the screen
+"let g:xpfi_base_width = 0.22            " BASE's share of the top row
+"let g:xpfi_schema_height = 0.5          " SCHEMA (S) under BASE: rows or a fraction of the left column
+"let g:xpfi_card_width = 0.4             " CONTEXT (over CONTEXTS)'s share of the screen (1/3); TAPE takes the rest
+"let g:xpfi_ctxs_height = 0.3            " CONTEXTS: rows or a fraction of the right column (default: its lines, ≤ 35%)
+"let g:xpfi_query_height = 8             " the QUERY editor under TAPE
+"let g:xpfi_ops_height = 14              " the OPS pane under TAPE (rows or a fraction)
+"let g:xpfi_toggle_key = '<M-x>'         " go to the xpfi tab / back, from normal, insert and terminal mode
+"let g:xpfi_open_max_mb = 512            " o / <CR> on a bigger file asks before opening it
+
+function! XpfiLoad()
+  if luaeval('package.loaded.xpfi == nil')
+    let g:xpfi_no_autostart = 1
+    silent source ~/echo-home/.vim/mimd/xpfi/xpfi.lua
+    unlet g:xpfi_no_autostart
+  endif
+endfunction
+
+map xpfi1 : silent source ~/echo-home/.vim/mimd/xpfi/xpfi.lua<CR>
+map xpfik : call XpfiLoad()<CR>:XpfiToggle<CR>
+map xpfib : call XpfiLoad()<CR>:XpfiBase<CR>
+map xpfin : call XpfiLoad()<CR>:XpfiNew<CR>
+map xpfic : call XpfiLoad()<CR>:XpfiContinue<CR>
+map xpfix : call XpfiLoad()<CR>:XpfiStop<CR>
+map xpfie : call XpfiLoad()<CR>:XpfiQuery<CR>
+map xpfid : call XpfiLoad()<CR>:XpfiSchema<CR>
+map xpfio : call XpfiLoad()<CR>:XpfiOps<CR>
+map xpfis : call XpfiLoad()<CR>:XpfiAsk ===s<CR>
+map xpfij : call XpfiLoad()<CR>:InetJoin xpfi<CR>
+map xpfil : InetLeave xpfi<CR>
+map xpfiq : XpfiQuit<CR>
+
+"HELP:
+"- xpfi1 starts xpfi and opens its tab; pressed again it goes to the tab (xpfik: there / back). xpfib: the base
+"  console (a casual chat with xpfi) · xpfin: ==== typed at base, for a new journey's goal · xpfic:
+"  continue the context · xpfix: stop after this turn · xpfie: the QUERY editor · xpfid: SCHEMA · xpfio: OPS ·
+"  xpfis: take every schema again · xpfiq stops xpfi.
+"- The tab: BASE (left, a foldable tree: ◉ CTX_Ops (its chips: ▶ ongoing · ⏳ scheduled · ❓ blocked; <CR> or a
+"  click: the operations of the contexts in COP), ⚑ EVENTS waiting in events/inbox/, POCKET notes, EQUIPMENT — tools,
+"  documents, databases —, NAVIGATION — trails, points to recall —, RESOURCE — endpoints by class; a click shows the
+"  base conversation in XPFI, in BASE's colours, and the COP in TAPE's place: the common operating picture of the
+"  base, a darker screen in BASE's olive: the live report of the base chat, its actions and outputs, new resources,
+"  events, journeys launched and back; or CTX_Ops, refreshed every 60 s (--ops-refresh): the context at work, what is
+"  queued after it (indented under the one it waits for), what is blocked and what was active today (UTC; older:
+"  counted), each a line of chips in the CONTEXTS
+"  colours: c3, then each step c3.2 with one cell per turn granted (bright = used; grey dots: a step not started,
+"  its estimate), then what it does, one line each, not wrapped (zl / zh); or a file: a resource entry …) · TAPE
+"  (a journey's outputs:
+"  shell, files, fetches, queries, each a block headed by its  r<k>  chip; no floats: a cell in full shows in XPFI)
+"  · CONTEXT (the objective, the situation, the PLAN, each item a chip in its status colour ( ✘ 1. ): ○ todo ▶ at work ✔ done ◐ partial ✘ dead end / failed
+"  ⊘ given up ⊖ dropped, each with its event, ↳ result and ✎ retro (+1 / 0 / -1); SUB: the step's evidence files;
+"  the answer, next; a third of the screen) over CONTEXTS (a flat list of journeys, each opening like a folder onto
+"  its sub-contexts: o / za) · XPFI (the console: the plan and its estimate, picks, ┌─ c3.2 … the
+"  turns … └─ the retro, ◆ the answer; the input is the last line) · LLM (each call streamed) · IFACE (only while
+"  joined). SCHEMA (S), QUERY (Q), OPS (O) open on demand: the database side.
+"- Chat at base (gb, xpfib, a click on BASE); ==== <goal> there launches a journey (or ==== / y after xpfi suggests
+"  one): xpfi perceives it and presents the plan with its estimate;
+"  answer y / y 20 / n / your words in the context's console. There a line steers that context only (read at its
+"  next turn; an idle context resumes its plan); c3.2: <text> or #2 <text> steers one plan item. Approvals of
+"  commands take y / n / a.
+"- Keys: <Tab>/<S-Tab> panes · q back to your tab · i input · <C-c> stop after this turn · gb the base console ·
+"  . back to the current context · S SCHEMA · Q QUERY · O OPS · gH (in XPFI) the whole console · n (in a pane) the
+"  base conversation.
+"  BASE: <CR> / za / o on a section (▾ ▸) folds it (kept in state.yaml) · <CR> or a click on a resource: its file
+"  in COP · <CR> on an event dispatches it, D drops it · <CR> on a pocket note, a document or a trail edits it in
+"  your tab · <CR> / K on a tool: what it is · a: a new pocket note.
+"  COP: <CR> / a click on a line with a file shows it, on a context goes to it · L / <BS> the live report · C
+"  CTX_Ops · r refresh · e edits the file shown in your tab · T the base's TAPE instead (T there: COP again).
+"  CONTEXT: <CR> on a plan item: its ┌─ c3.2 in the console · d: delve into that item next · gu: give up the step at
+"  work · <CR> on evidence: open the file. CONTEXTS: o / za a context's sub-contexts · <CR> on a sub-context: its
+"  place in the console (a journey at work is never cut by it).
+"  In BASE, CONTEXT, CONTEXTS: n the base conversation · c resume · x stop · / recall · r redraw.
+"- Commands in XPFI: at base any line chats, ==== <goal> a new journey (==== / y: the one xpfi suggested), ===x
+"  stops the base chat · ===re [class/instance | classify] resources · ===c [text] resume · ===x stop · ===gu give up ·
+"  ===d <k> delve into item k next · ===i <k> <text> words for item k · ===sub c3.2 a step's card · ===pk [name]
+"  the pocket (a name: write that note) · ===eq equipment · ===tr navigation · ===ev [text | id | drop id] events ·
+"  ===n [quota] [budget] · ===home the base conversation · ===l journeys · ===g n go to one · ===o <text> rename ·
+"  ===r [words] recall · ===t tools · ===k thinking on/off · ===y auto-approve writes on/off · ===m Memgraph sync ·
+"  ===h help · ===nj [name] [purpose] / ===nl / ===ns <text> / ===nw network.
+"- Events: drop a .yaml / .json / .txt / .md file into ~/echo-home/memory/xpfi/events/inbox/ (or ===ev <text>):
+"  it becomes e<i> and dispatches a journey when xpfi is idle (--events auto; ask: it waits in BASE; a file with
+"  `dispatch: no` always waits). Each event is linked to its journey in Memgraph (DISPATCHED).
+"- Databases (a special case, dbxa's engine): !<query> · !@conn <query> · ===a <name> <url> add a connection ·
+"  ===e / ===b / ===st explain, bench, stats · ===f exports · ===u <conn> · ===s schema again · containers: ===ps
+"  ===ct ===lg ===mon · ===bk / ===rs backups · ===pv a new database container · ===in / ===ir incidents · ===pf
+"  profile · ===au audit · ===mg magnets.
+"- From anywhere: :XpfiAsk <text> · :XpfiNew <text> (a journey, at base) · :XpfiContinue [text] · :XpfiStop · :XpfiBase ·
+"  :XpfiSchema · :XpfiQuery [query] · :XpfiOps.
+"- The network: xpfij joins as @xpfi (:InetJoin xpfi [name] [purpose…]), xpfil leaves. Others may ask what it found
+"  or steer it; a message never starts work by itself.
