@@ -3,6 +3,20 @@
 " click on BASE): a casual chat at home. xpfi handles a line there at once, in at most 3 turns (a look, a lookup, a
 " small fix in the base; beside a journey at work); a bigger job gets a suggested JOURNEY: ==== (or y) launches it,
 " ==== <goal> launches yours (queued when one is at work); so does an event (a file dropped into events/inbox/).
+" ====c1 <text> / ====c1.6 <text> (at base or in any console): a journey BORN FROM c1, c1.6 = the step that gives
+" birth to it (the emphasis; ====c1.6,c3: several parents). References, never a copy: a capped digest at perceive
+" ([LINEAGE], --lineage-chars 4000), the conditions it keeps pinned to every pick and step (CONTEXT: born from, ⤴),
+" A COMMAND THAT ASKS (Name? · [y/N] · Password:): its output stalls on the question (--input-wait 2 s) and you
+" type the answer in INPUT (a secret: i opens a hidden input; never echoed or kept; ^D closes its input; no
+" answer in --input-timeout 300 s: its input closes). Commands run without a terminal, so a password prompt on the
+" tty (sudo, ssh) fails at once instead of grabbing your screen. A SCRIPT FOR YOU: what needs privilege (sudo …),
+" a long command (--handoff-lines 12, --handoff-chars 1500) or messy quoting, or the LLM's script action, is
+" written to c<n>/c<n>.<k>/files/<name>.sh (it logs itself to <name>.log); run `bash <path>` in your terminal:
+" xpfi sees the log end and reads it (or y) · r: xpfi runs it here (not with sudo) · n: skip (--handoff-timeout).
+" the parent's lines nearest each step ([FROM PARENT]); a step reads the whole lineage freely with the "parent"
+" action (the map, a search, "open":"c1.2" / "c1" whole: full result, facts, evidence paths, every turn), each read
+" kept as evidence and attached whole only when it fits (else path + preview: peek pages through it). At most 5
+" parents; the lineage is walked up 8 generations.
 " What was said at base within the last hour (16 entries at most) goes into a new journey's situation.
 " xpfi keeps the base: pocket, equipment, navigation, and RESOURCE: every endpoint it used in a task (URLs, APIs,
 " repositories, databases), classified by xpfi as base/resource/<class>/<instance>.md and recalled for later tasks.
@@ -24,7 +38,7 @@
 " context level the plan shows each item's event and result or retro, never its turns: the pick prompt is built fresh
 " each time, so a long journey carries no luggage. xpfi picks the next item in any order, adds, revises or drops
 " items, and opens new steps while others are still todo. It ends with the answer and ⌂ goes back to base.
-" You steer in the context's own console (↪ c3 prompt), never a new journey there: a line while it works is read at
+" You steer in the context's own console (↪ c3 on INPUT), never a new journey there: a line while it works is read at
 " its next turn; on an idle context it resumes the plan it has (the estimate comes to you again); c3.2: <text> or
 " #2 <text> is for that item only; ===d 2 delve into item 2 next; ===gu give up the step at work.
 " Databases are a special case: dbxa's whole engine (connections, SCHEMA, !queries, explain, bench, containers,
@@ -54,23 +68,25 @@
 "       xpfi_render.py · xpfi_graph.py ·
 "       xpfi_llm.py · xpfi_iface.py · xpfi_ops.py (containers, incidents, backups)
 let g:xpfi_python = executable('pythonxnv_promptia') ? 'pythonxnv_promptia' : 'python'
-let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080)]
-"let g:xpfi_args = ['--port', 'gml8']                                   " the LLM gml8 provides (its bus), else LMSH_PORT
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--quota', '8']       " a step's default turn quota (6)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--quota-max', '16']  " the biggest quota xpfi may give (12)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--extend', '8']      " turns the one extension adds at most (6)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--approve-timeout', '120'] " seconds to approve a plan (60)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--budget', '60']     " the most turns xpfi may add at once (36)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--picks', '24']      " context-level decisions per request (16)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--inline', '6000']   " output chars attached as is (0: ~half n_ctx)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--events', 'ask']    " events wait for you (auto; off)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--cwd', '~/work']    " the folder journeys work in (where you type)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--shell-timeout', '300'] " seconds a command may run (120)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-think']        " no LLM thinking (faster turns)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '-y']                " writes without asking (not destructive ones)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--no-memgraph']     " the journal only
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--monitor', '30']   " watch database containers every 30 s (0: off)
-"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080), '--console-lines', '5000'] " console lines loaded (2000; gH: all)
+let g:xpfi_args = ['--port', 'gml8']   " the LLM service gml8 provides (its bus), else g:LMSH_PORT / 8080
+"let g:xpfi_args = ['--port', get(g:, 'LMSH_PORT', 8080)]                " a fixed port
+"let g:xpfi_history_file = '~/echo-home/memory/xpfi_history'  " the input history (default stdpath('data')/xpfi_history)
+"let g:xpfi_input_max = 12               " INPUT grows with its text up to this many rows (8)
+"let g:xpfi_args = ['--port', 'gml8', '--quota', '8']       " a step's default turn quota (6)
+"let g:xpfi_args = ['--port', 'gml8', '--quota-max', '16']  " the biggest quota xpfi may give (12)
+"let g:xpfi_args = ['--port', 'gml8', '--extend', '8']      " turns the one extension adds at most (6)
+"let g:xpfi_args = ['--port', 'gml8', '--approve-timeout', '120'] " seconds to approve a plan (60)
+"let g:xpfi_args = ['--port', 'gml8', '--budget', '60']     " the most turns xpfi may add at once (36)
+"let g:xpfi_args = ['--port', 'gml8', '--picks', '24']      " context-level decisions per request (16)
+"let g:xpfi_args = ['--port', 'gml8', '--inline', '6000']   " output chars attached as is (0: ~half n_ctx)
+"let g:xpfi_args = ['--port', 'gml8', '--events', 'ask']    " events wait for you (auto; off)
+"let g:xpfi_args = ['--port', 'gml8', '--cwd', '~/work']    " the folder journeys work in (where you type)
+"let g:xpfi_args = ['--port', 'gml8', '--shell-timeout', '300'] " seconds a command may run (120)
+"let g:xpfi_args = ['--port', 'gml8', '--no-think']        " no LLM thinking (faster turns)
+"let g:xpfi_args = ['--port', 'gml8', '-y']                " writes without asking (not destructive ones)
+"let g:xpfi_args = ['--port', 'gml8', '--no-memgraph']     " the journal only
+"let g:xpfi_args = ['--port', 'gml8', '--monitor', '30']   " watch database containers every 30 s (0: off)
+"let g:xpfi_args = ['--port', 'gml8', '--console-lines', '5000'] " console lines loaded (2000; gH: all)
 "let g:xpfi_bottom_height = 0.32         " XPFI / LLM / IFACE row: rows, or a fraction of the screen
 "let g:xpfi_base_width = 0.22            " BASE's share of the top row
 "let g:xpfi_schema_height = 0.5          " SCHEMA (S) under BASE: rows or a fraction of the left column
@@ -143,7 +159,16 @@ map xpfiq : XpfiQuit<CR>
 "  work · <CR> on evidence: open the file. CONTEXTS: o / za a context's sub-contexts · <CR> on a sub-context: its
 "  place in the console (a journey at work is never cut by it).
 "  In BASE, CONTEXT, CONTEXTS: n the base conversation · c resume · x stop · / recall · r redraw.
-"- Commands in XPFI: at base any line chats, ==== <goal> a new journey (==== / y: the one xpfi suggested), ===x
+"- xpfi's answers in the console (◆ c3: a journey's · ⌂ xpfi: the base chat's): their text as it was, on a
+"  background to the window's edge (XPFI's blue · BASE's olive).
+"- INPUT, under XPFI's console (a log, ft=markdown at base and in contexts): a normal buffer you write in, all of Vim's editing. Its chip
+"  (⌂ BASE / ↪ c3) says where it goes. <CR> sends it all (insert or normal mode) · <C-j> a new line · <Up>/<Down>
+"  a screen row, and only past its first / last row the previous / next entry of the history (shared by every
+"  console; never a hidden answer, ===ty or ===pk) · it grows with its text up to g:xpfi_input_max rows (8) ·
+"  i from any pane goes there · <Tab> passes through it · a secret asked: entering insert mode asks it hidden.
+"- Commands in XPFI: at base any line chats, ==== <goal> a new journey (==== / y: the one xpfi suggested),
+"  ====c1 <text> / ====c1.6 <text> a journey born from c1 (its step 6 the emphasis), ===ty <text> / ===eof
+"  into the stdin of the command running there, ===x
 "  stops the base chat · ===re [class/instance | classify] resources · ===c [text] resume · ===x stop · ===gu give up ·
 "  ===d <k> delve into item k next · ===i <k> <text> words for item k · ===sub c3.2 a step's card · ===pk [name]
 "  the pocket (a name: write that note) · ===eq equipment · ===tr navigation · ===ev [text | id | drop id] events ·

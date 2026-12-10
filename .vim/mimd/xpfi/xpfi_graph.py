@@ -45,6 +45,7 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import time
 from collections import Counter, defaultdict
@@ -86,12 +87,43 @@ def sha8(s: str) -> str:
     return hashlib.sha1(str(s).encode("utf-8", "replace")).hexdigest()[:8]
 
 
+WINDOWS = os.name == "nt" or sys.platform.startswith(("cygwin", "msys"))
+
+
+def replace(src: str, dst: str, wait: float = 2.0):
+    """os.replace that rides out Windows locks: there a rename onto a file that another handle holds open (a reader in
+    xpfi, Neovim, Defender scanning the fresh file, the indexer) fails with PermissionError (WinError 5 / 32) for a
+    moment. Retried for up to `wait` s; elsewhere (or for good) the error is raised."""
+    t0, pause = time.time(), 0.01
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if not WINDOWS or time.time() - t0 >= wait:
+                raise
+            time.sleep(pause)
+            pause = min(pause * 2, 0.2)
+
+
 def atomic_write(path: str, text: str):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = f"{path}.tmp{os.getpid()}.{threading.get_ident()}"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
-    os.replace(tmp, path)
+    try:
+        replace(tmp, path)
+    except PermissionError:
+        # still locked: a handle that shares writing (Python's readers do) still lets the file be written in place;
+        # never leave the temp file behind
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def load_yaml(path: str, default=None):
@@ -227,12 +259,13 @@ LABELS = {"context": "XpfiContext", "conn": "XpfiConn", "object": "XpfiObject", 
           "resource": "XpfiResource", "base": "XpfiBase"}
 EDGE_TYPES = {"TAIL", "RELATED", "PINNED", "TOUCHED", "FOUND", "ABOUT", "RAN", "USES", "MEASURED", "OF", "MADE", "USED",
               "STEERED", "IN", "HAS", "REFERS", "EXPORTED", "HANDLES", "ON", "BACKED_UP", "LEARNED", "SWITCHED",
-              "MAGNET", "PLANS", "NEXT", "EVIDENCE", "DISPATCHED", "WALKS", "RECALLS", "NAVIGATED", "ACCESSED"}
+              "MAGNET", "PLANS", "NEXT", "EVIDENCE", "DISPATCHED", "WALKS", "RECALLS", "NAVIGATED", "ACCESSED",
+              "DERIVED_FROM"}
 EDGE_W = {"TAIL": 1.2, "RELATED": 1.0, "PINNED": 1.5, "TOUCHED": 0.8, "FOUND": 1.0, "ABOUT": 1.0, "RAN": 0.5,
           "USES": 0.6, "MEASURED": 0.8, "OF": 0.5, "MADE": 1.0, "USED": 0.6, "STEERED": 0.6, "IN": 0.05, "HAS": 0.3,
           "REFERS": 0.4, "EXPORTED": 1.0, "HANDLES": 1.5, "ON": 1.0, "BACKED_UP": 0.8, "LEARNED": 1.2,
           "SWITCHED": 0.7, "MAGNET": 1.0, "PLANS": 1.0, "NEXT": 0.8, "EVIDENCE": 0.4, "DISPATCHED": 1.0,
-          "WALKS": 1.0, "RECALLS": 1.2, "NAVIGATED": 0.9, "ACCESSED": 0.9}
+          "WALKS": 1.0, "RECALLS": 1.2, "NAVIGATED": 0.9, "ACCESSED": 0.9, "DERIVED_FROM": 1.4}
 HUBS = ("conn",)  # never walked through: everything of a database meets there
 
 

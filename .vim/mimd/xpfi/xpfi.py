@@ -116,6 +116,7 @@ try:
     import xpfi_db as db  # noqa: E402
     import xpfi_graph as dg  # noqa: E402
     import xpfi_journey as jn  # noqa: E402
+    import xpfi_lineage as lin  # noqa: E402
     import xpfi_ops as ops  # noqa: E402
     import xpfi_render as rd  # noqa: E402
     from xpfi_graph import clip, line1, utc_now, when  # noqa: E402
@@ -128,7 +129,10 @@ except Exception as _e:  # noqa: BLE001
 
 HL = {"title": "XpfiTitle", "turn": "XpfiTurn", "act": "XpfiAct", "reason": "XpfiReason", "ok": "XpfiOk",
       "err": "XpfiErr", "warn": "XpfiWarn", "say": "XpfiSay", "obj": "XpfiObj", "ask": "XpfiAsk", "done": "XpfiDone",
-      "dim": "XpfiDim", "move": "XpfiMove", "user": "XpfiUser", "plain": None}
+      "dim": "XpfiDim", "move": "XpfiMove", "user": "XpfiUser", "plain": None,
+      # xpfi's answers: their text as before (the heading green, the lines magenta) on a background the frontend
+      # fills to the window's edge: a journey's XPFI's blue, the base chat's BASE's olive
+      "answer": "XpfiAns", "answer_head": "XpfiAnsHead", "banswer": "XpfiBAns", "banswer_head": "XpfiBAnsHead"}
 EDGE = {"idle": "Up", "working": "Run", "waiting": "Ask", "paused": "Warn", "open": "Old", "done": "Up"}
 ICON = {"conn": "⛁", "db": "◫", "schema": "▣", "group": "▤", "table": "▦", "view": "◰", "column": "", "index": "⚡",
         "constraint": "⚑", "collection": "▦", "field": "", "label": "◉", "edge": "⟶", "prop": "", "pattern": "⌗",
@@ -153,8 +157,19 @@ SCHEMA_KIDS = 400        # children of one schema node shown at most
 UNSET = object()
 
 TUI_HELP = """In the tab: <Tab>/<S-Tab> next/previous pane · q back to your tab · i the input · <C-c> stop after this turn
-  XPFI      at base (⌂ BASE prompt) a casual chat: xpfi answers or does it at once (3 turns at most), else it suggests
-            a journey: ==== or y launches it · ==== <goal> launches one · in a context (↪ c3 prompt) a line steers it
+  INPUT     under XPFI's console, a normal buffer you write in (i from any pane; its chip: where it goes) · <CR>
+            sends it all · <C-j> a new line · <Up>/<Down> a screen row; past its first / last row: the previous /
+            next entry of the history (g:xpfi_history_file, default stdpath("data")/xpfi_history) · it grows with
+            its text (g:xpfi_input_max rows, 8) · the console above it is a log; xpfi's answers stand out in it
+            on a background (◆ c3: a journey's, XPFI's blue · ⌂ xpfi: the base chat's, BASE's olive)
+  XPFI      at base (⌂ BASE on INPUT) a casual chat: xpfi answers or does it at once (3 turns at most), else it suggests
+            a journey: ==== or y launches it · ==== <goal> launches one · in a context (↪ c3) a line steers it
+            ====c1 <text> / ====c1.6 <text> (any console): a new journey born from c1 (c1.6: its step 6 is the
+            emphasis; ====c1.6,c3: from several): the parent goes in as references, its conditions stay pinned
+            a command asks (⌨ Name? · [y/N] …): type the answer in INPUT · 🔒 a secret: i (hidden input) ·
+            ===ty <text> / ===eof: into the stdin of the command running there, asked or not
+            📜 a script for you (sudo, a long or messy command): run bash <path> in your terminal; xpfi sees its
+            log end (or y) and reads it · r: xpfi runs it here (never with sudo) · n: skip
   gb / BASE the base conversation (a click on BASE shows it too, and COP takes TAPE's place) · . back to a context
   BASE      a tree: <CR> / za / o on a section folds it · <CR> on CTX_Ops: the contexts at work, queued after it
             and blocked, in COP · <CR> on a resource: its file in COP · on an event:
@@ -692,6 +707,12 @@ class Shell:
             tc = mem.card(c["tail"])
             d.add(("tail ", "XpfiLabel"), (f"c{c['tail']} ", "XpfiCtxN"), clip(tc.get("title"), 100),
                   row={"n": c["tail"]})
+        for p in c.get("parents") or []:     # ====c1.6 <text>: born from c1, its step 6 the emphasis
+            if mem.exists(int(p.get("n") or 0)):
+                d.add(("born from ", "XpfiLabel"), (lin.ref_name(p["n"], p.get("k")) + " ", "XpfiCtxN"),
+                      clip(p.get("item") or p.get("title"), 100), row={"n": int(p["n"])})
+        for x in c.get("inherit") or []:
+            d.add(("  ⤴ ", "XpfiMove"), (clip(x, 170), "XpfiSay"))
         inc = mem.incident(c["incident"]) if c.get("incident") else None
         if inc:
             d.sec("INCIDENT", f"i{inc['id']} · sev{inc.get('sev')} · {inc.get('status')}")
@@ -1368,14 +1389,29 @@ class Shell:
         self.tl.c = None
 
         def echo(where):
-            self.say(f"» {t}", "XpfiUser", c=where)
+            p_ = a.pending
+            secret = bool(p_ and p_.get("kind") == "secret" and not head.startswith("==="))
+            self.say("» " + ("•" * min(len(t), 12) + "  (hidden)" if secret else t), "XpfiUser", c=where)
+
+        # ===ty <text> / ===eof: into the stdin of the command running here (a question it asked, or none it showed)
+        if head in ("===ty", "===eof"):
+            p = a.pending
+            where = 0 if at_base else here
+            if p and p.get("kind") in ("input", "secret") and p.get("c") in (where, None):
+                echo(where)
+                a.answer("^D" if head == "===eof" else rest)
+                return
+            self.say(f"» {head} " + ("•••" if head == "===ty" and rest else ""), "XpfiUser", c=where)
+            r = a.journey.live_input(int(where or 0), None if head == "===eof" else rest)
+            return self.say(f"   ⌨ {r}", "XpfiDim", c=where)
 
         # an answer to what xpfi asks: typed in the console of the context that asks (at base: y / n / a / a number)
         p = a.pending
         if p and not head.startswith("===") and not t.startswith("!"):
             pc = p.get("c")
             short = bool(jn.YES_RE.match(t) or jn.NO_RE.match(t) or re.match(r"^(a|always|(y\s+)?\d{1,3})$", t, re.I))
-            if (at_base and short) or (not at_base and (c is None or pc is None or c == pc)):
+            free = p.get("kind") in ("input", "secret", "handoff") and not pc   # a question at base takes any line
+            if (at_base and (short or free)) or (not at_base and (c is None or pc is None or c == pc)):
                 chat = a.journey.chat
                 if at_base and pc and jn.YES_RE.match(t) and chat.suggestion and not chat.busy:
                     pass                # at base, y is for xpfi's suggestion (a journey's question waits in its console)
@@ -1397,6 +1433,11 @@ class Shell:
             self.view = 0
             emit({"t": "view", "c": 0})
             return
+        # ====c1 <text> / ====c1.6 <text>: a new journey born from c1 (c1.6: its step 6 is the emphasis), typed at
+        # base or in any console (it names its parent)
+        der = lin.parse_derive(head) if head.startswith("====c") else None
+        if der is not None:
+            return self.launch_derived(rest, der, 0 if at_base else here)
         # the base conversation: casual, at home: xpfi handles a line right here (at most --base-turns turns);
         # ==== <goal> launches a journey, ==== alone (or y) the one xpfi suggested
         if at_base and (head == "====" or (not head.startswith("===") and not t.startswith("!"))):
@@ -1930,6 +1971,27 @@ class Shell:
         self.on_cop({"ts": utc_now(), "kind": "launch", "title": f"⤴ a journey launched from base: {clip(goal, 160)}",
                      "text": "the base chat of the last hour goes with it" if a.journey.chat.window() else ""})
         return self.new_context(goal, None)
+
+    def launch_derived(self, text: str, refs: list, where: Optional[int]):
+        """====c1.6 <text>: a new journey born from c1, its step 6 the emphasis; the parent goes in as references."""
+        a, L = self.agent, self.agent.journey.lineage
+        names = ",".join(lin.ref_name(n, k) for n, k in refs)
+        self.say(f"» ===={names} {text}".rstrip(), "XpfiUser", c=where)
+        bad = L.check(refs)
+        if bad:
+            return self.say(f"✘ {bad}", "XpfiWarn", c=where)
+        if not text:
+            return self.say(f"⤴ ===={names} <what to do from it>: a new journey born from {names}", "XpfiDim", c=where)
+        parents = L.describe(refs)
+        run = (a.cyc or {}).get("n") if a.busy else None
+        self.say(f"⤴ {names} → a new journey: {clip(text, 160)}" + (f" (queued: it starts when c{run} ends)" if run
+                                                                     else ""), "XpfiObj", c=where)
+        if where == 0:
+            a.journey.chat.log("user", "launch", f"===={names} {text}")
+        self.on_cop({"ts": utc_now(), "kind": "launch", "title": f"⤴ a journey born from {names}: {clip(text, 160)}",
+                     "text": "; ".join(f"{lin.ref_name(p['n'], p['k'])} \"{p['item'] or p['title']}\"" for p in parents)})
+        self.view = None
+        a.new_context(text, None, parents)
 
     # ----- the base chat, the COP
     def base_state(self) -> dict:
@@ -2665,6 +2727,18 @@ def build_parser():
     j.add_argument("--base-chat-window", type=float, default=3600, help="seconds of base chat xpfi keeps in mind for "
                    "its decisions and for a journey's situation (3600: the last hour)")
     j.add_argument("--base-chat-max", type=int, default=16, help="entries of that base chat at most (16)")
+    j.add_argument("--input-wait", type=float, default=2.0,
+                   help="seconds a command's output stalls on a question before you are asked to type the answer (2)")
+    j.add_argument("--input-timeout", type=float, default=300,
+                   help="seconds to answer a command's question; then its input is closed (300)")
+    j.add_argument("--handoff-timeout", type=float, default=3600,
+                   help="seconds xpfi waits for you to run a script it hands you (3600)")
+    j.add_argument("--handoff-lines", type=int, default=12,
+                   help="a shell command of this many lines becomes a script you run (12)")
+    j.add_argument("--handoff-chars", type=int, default=1500,
+                   help="a shell command of this many chars becomes a script you run (1500)")
+    j.add_argument("--lineage-chars", type=int, default=4000,
+                   help="====c1.6 <text>: the parent's digest at perceive, in chars at most (4000)")
     j.add_argument("--approve-timeout", type=float, default=60, help="seconds the user has to approve a plan's budget "
                    "(or a request for more turns) (60); no answer: the plan waits, the extra turns are refused")
     j.add_argument("--budget", type=int, default=36, help="the most turns one request for more turns may add (36); a "

@@ -41,6 +41,7 @@ import xpfi_graph as dg
 from xpfi_graph import clip, line1, sha8, utc_now, when
 from xpfi_llm import Cancelled, LLMDown, parse_json
 from xpfi_base import RES_CLASSIFY, URI_RE, BaseChat, Resources
+from xpfi_lineage import Lineage
 
 try:
     import requests
@@ -55,6 +56,9 @@ Reply ONLY with JSON:
 - turns: the actions you expect the step to need, 2-@QMAX (a look or a check 2-3, collecting data 3-5, trial and error 5-@QMAX). The user approves their sum as the journey's budget before you start: estimate honestly, neither padded nor tight.
 - A tiny job gets 1-2 steps. Collecting data, trials and checks are steps too.
 - Follow what [NAVIGATION] says (✎ directives of earlier steps); a -1 point is a dead end someone already met."""
+
+PERCEIVE_DERIVED = """
+- [LINEAGE]: this job is born from earlier work (⤴ the parent context; ★ the step that gives birth to it, the emphasis). Build on what it established, never redo it: plan only what is new. Steps can read the parent and its own parents freely (any step or context, whole); when [LINEAGE] ends with "+N more lines", this digest is partial: if the job needs the parent's detail to be right, make the first step read it. Add to the JSON "inherit": 1-5 conditions this journey must keep from the parent (facts, numbers, paths, decisions, the user's constraints), one short line each (at most 160 chars). They stay pinned to every step; the parent's detail stays in the parent (a step can search it)."""
 
 PLAN_REVISE = """You are xpfi. You proposed [PLAN] with a turn estimate for [OBJECTIVE], and instead of approving it the user answered [USER WORDS]. Change the plan the way the user wants, then reply ONLY with JSON:
 {"title":"the objective (keep it unless the user changes it; at most 70 chars)","plan":[{"step":"a step","turns":3}]}
@@ -80,12 +84,15 @@ HOW YOU WORK
 - [POCKET] holds the user's notes (tips, tricks, survival guide): read one when it may help. [EQUIPMENT] lists tools, documents and databases; [RESOURCES] the endpoints (sites, APIs, repositories, databases) used before: reuse what worked. [DIRECTIVES] are retro comments of earlier steps and journeys: follow them.
 - Keep what matters: note a fact (kind fact|evidence), learn a lesson from a failure. A job you will repeat → make_tool once, then tool. Knowledge worth keeping → save_doc.
 - Shell commands that only read run at once; the others ask the user. Never destroy data the user did not ask to.
+- A command that asks a question (y/n, a name, a password) gets the user's typed answer: no need to avoid it.
+- What needs privilege (sudo …), a long script, or a command whose quoting gets messy: write it with script: a file the USER runs in their own terminal; you get the log it writes. (A shell command like that becomes such a script by itself.)
 - When the quota runs short and the rest is worth it: extend ONCE (a final attempt). When it does not work out, give_up: a dead end is a result too (say what you learned).
 - End with result: outcome done|partial|dead_end|failed, text = what came out (numbers, paths), facts = what is worth keeping.
 ACTIONS (each may take "why")
  {"action":"shell","cmd":"du -sh ~/Downloads","timeout":60}     a bash command (cwd: [ENVIRONMENT])
  {"action":"peek","path":"..","from":1,"lines":60}              part of a file; or "grep":"regex"; or "tail":40
  {"action":"write","path":"notes.md","text":"..","append":false} a file (a bare name: this sub-context's files/)
+ {"action":"script","name":"fix_perms","text":"sudo chown -R me /srv/app\n..","why":".."}   a script the USER runs (privilege, long, messy quoting); you get its log
  {"action":"fetch","url":"https://..","save":"page.html"}        an HTTP GET (a new host asks the user)
  {"action":"note","text":"..","kind":"fact"}  ·  {"action":"learn","text":"a lesson: what failed and why"}
  {"action":"pocket","name":".."}                                 read a pocket note (no name: the list)
@@ -93,7 +100,7 @@ ACTIONS (each may take "why")
  {"action":"tool","name":"..","args":{"dir":".."}}
  {"action":"make_tool","name":"snake_name","description":"..","params":["dir"],"steps":["du -sh {dir}"]}
  {"action":"recall","query":".."}                                earlier journeys: context points, facts, tools
- {"action":"trail","name":"..","points":["c3.1","c5.2"],"why":".."}   keep a trail of context points worth walking again
+@PARENT {"action":"trail","name":"..","points":["c3.1","c5.2"],"why":".."}   keep a trail of context points worth walking again
  {"action":"remember","topic":"..","points":["c3.2"],"why":".."} a context point to recall on a topic
  {"action":"resource","name":"class/instance"}                   an endpoint used before ([RESOURCES]; no name: the list) · {"action":"save_resource","uri":"..","class":"..","instance":"..","what":"..","how":".."}   classify or fix one
 @DB {"action":"ask","question":".."}
@@ -110,7 +117,7 @@ RETRO = """You review one step of a journey that just ended ([STEP]) against the
 
 SUB_ACTIONS = ["shell", "peek", "write", "fetch", "note", "learn", "pocket", "doc", "save_doc", "tool", "make_tool",
                "recall", "trail", "remember", "resource", "save_resource", "db", "container", "status", "logs", "ask",
-               "extend", "give_up", "result"]
+               "extend", "give_up", "result", "parent", "script"]
 DB_OPS = ("query", "schema", "explain", "stats", "bench", "change", "export", "profile", "backup", "restore",
           "provision", "incident", "history", "audit")
 PICK_ACTIONS = ["delve", "add", "revise", "drop", "ask", "extend", "done"]
@@ -122,7 +129,9 @@ SUB_ALIASES = {"run": "shell", "bash": "shell", "sh": "shell", "exec": "shell", 
                "lesson": "learn", "notes": "pocket", "memo": "pocket", "document": "doc", "read_doc": "doc",
                "write_doc": "save_doc", "new_doc": "save_doc", "use_tool": "tool", "run_tool": "tool",
                "new_tool": "make_tool", "create_tool": "make_tool", "search": "recall", "navigate": "recall",
-               "past": "recall", "save_trail": "trail", "question": "ask", "more_turns": "extend",
+               "past": "recall", "handoff": "script", "user_script": "script", "script_file": "script",
+               "lineage": "parent", "origin": "parent", "parents": "parent",
+               "from_parent": "parent", "save_trail": "trail", "question": "ask", "more_turns": "extend",
                "extend_quota": "extend", "giveup": "give_up", "abandon": "give_up", "stop": "give_up",
                "dead_end": "give_up", "done": "result", "finish": "result", "answer": "result", "final": "result",
                "complete": "result", "docker": "container", "podman": "container", "ps": "status", "log": "logs",
@@ -137,6 +146,28 @@ PICK_ALIASES = {"work": "delve", "enter": "delve", "start": "delve", "go": "delv
 OUTCOMES = ("done", "partial", "dead_end", "failed")
 TIMEOUT = "\x00timeout"      # the same as xpfi_core.TIMEOUT: wait_user's time ran out
 YES_RE = re.compile(r"^\s*(y|yes|ok|okay|go|approve[d]?|sure|👍)\s*[.!]?\s*$", re.I)
+# a command that asks: its output stalls on a line like these (no newline after it, or a question)
+PROMPT_RE = re.compile(r"([?:>»]\s*$|\[[yYnN]/[yYnN]\]|\([yYnN]/[yYnN]\)|\(yes/no[^)]*\)|press (enter|return|any key)|"
+                       r"continue\b.*\?|password|passphrase)", re.I)
+ASK_SECRET_RE = re.compile(r"(password|passphrase|passcode|\bpin\b|token|secret|api[ _-]?key)[^\n]*[:?]?\s*$", re.I)
+EOF_RE = re.compile(r"^\s*(\^d|eof|===eof|<eof>|ctrl-d)\s*$", re.I)
+YN_RE = re.compile(r"(\[[yYnN]/[yYnN]\]|\([yYnN]/[yYnN]\)|\(yes/no[^)]*\))\s*$")
+GONE = "\x00gone"        # the command went on (more output, or it ended) while the user was asked: not a question
+# a command xpfi hands to the user as a script: it needs privilege (no terminal here to type a password), or it is
+# long, or its quoting is messy (a file needs no escaping)
+PRIV_RE = re.compile(r"(^|[\s;&|(`{])(sudo|doas|su|pkexec|gsudo|runas)(\s|$)")
+RAN = "\x00ran"          # handoff: the script's log shows it ended (xpfi saw it, no need to say y)
+HANDOFF_HEAD = """#!/usr/bin/env bash
+# xpfi @SID · @NAME · written @TS
+# why: @WHY
+# run it yourself:  @RUN
+# everything it prints also goes to @LOGSHOW — xpfi reads that log when it ends.
+__xpfi_log=@LOG
+exec > >(tee "$__xpfi_log") 2>&1
+echo "== xpfi script @NAME · start $(date -u +%Y-%m-%dT%H:%M:%SZ) · $(id -un 2>/dev/null)@$(hostname 2>/dev/null)"
+trap '__xpfi_rc=$?; echo "== xpfi script @NAME · exit $__xpfi_rc · $(date -u +%Y-%m-%dT%H:%M:%SZ)"' EXIT
+# ---- the script ----
+"""
 NO_RE = re.compile(r"^\s*(n|no|nope|stop|cancel|reject)\s*[.!]?\s*$", re.I)
 ENDED = ("done", "partial", "dead_end", "failed", "gave_up", "turns", "cut", "dropped")
 REVISIT = ("partial", "dead_end", "failed", "gave_up", "turns", "cut")
@@ -454,7 +485,7 @@ class Base:
             vd = os.path.join(self.path(self.core.DOC_DIR), ".versions")
             os.makedirs(vd, exist_ok=True)
             try:
-                os.replace(p, os.path.join(vd, f"{name}.{utc_now().replace(':', '')}"))
+                dg.replace(p, os.path.join(vd, f"{name}.{utc_now().replace(':', '')}"))
             except OSError:
                 pass
         dg.atomic_write(p, text if text.endswith("\n") else text + "\n")
@@ -552,7 +583,7 @@ class Base:
         os.makedirs(done, exist_ok=True)
         keep = os.path.join(done, f"e{i}-{f}")
         try:
-            os.replace(p, keep)
+            dg.replace(p, keep)
         except OSError:
             keep = p
         rec = {"id": i, "ts": utc_now(), "source": str(ev.get("source") or "inbox"), "title": clip(title, 160),
@@ -609,6 +640,8 @@ class Journey:
                                                  "title": f"◈ new resource {r['class']}/{r['instance']}",
                                                  "text": r["uri"], "path": self.res.path_of(r)})
         self.chat = BaseChat(self)
+        self.lineage = Lineage(agent.mem)
+        self.lives: Dict[int, dict] = {}    # context n (0: base) → the command running there (its stdin: ===ty, ===eof)
 
     @property
     def secret(self) -> bool:
@@ -861,6 +894,12 @@ class Journey:
                 f" - {t['kind']} {t['name']}: {' → '.join(t['points'][:8])}" + (f" ({clip(t['why'], 100)})" if t['why']
                                                                                else "") for t in trails[:4]))
         system = PERCEIVE.replace("@QMAX", str(self.qmax()))
+        derived = bool(self.lineage.parents(c))
+        if derived:
+            system += PERCEIVE_DERIVED
+            lin = self.lineage.pack(c, text, int(getattr(self.args, "lineage_chars", 4000) or 4000))
+            if lin:
+                parts.append(lin)
         parts.append("[DISPATCH] " + ("an event of the system" if origin == "event" else "the user's words") +
                      "\n" + clip(text, 3000))
         user = "\n\n".join(parts)
@@ -877,9 +916,15 @@ class Journey:
         items = self.clean_items(obj.get("plan") or obj.get("steps") or [])
         if not items:
             items = [{"text": line1(text, 120), "est": self.default_quota()}]
+        inherit = (obj.get("inherit") or obj.get("conditions") or []) if derived else []
+        if isinstance(inherit, str):
+            inherit = [x for x in re.split(r"\n|;\s", inherit) if x.strip()]
+        inherit = [clip(line1(x), 160) for x in inherit if str(x).strip()][:5] if isinstance(inherit, list) else []
 
         def upd(cc):
             cc["title"] = title or cc.get("title")
+            if inherit:
+                cc["inherit"] = inherit
             cc["objective"] = cc["title"]
             if situation:
                 cc["situation"] = situation
@@ -897,10 +942,13 @@ class Journey:
         if situation:
             for ln in situation.split("\n")[:5]:
                 self.say(f"   ⌂ {ln}", "reason", n)
+        for x in inherit:
+            self.say(f"   ⤴ keeps: {x}", "move", n)
         for h in hits[:3]:
             self.say(f"   ⤳ {clip(h['line'], 160)}", "dim", n)
         mem.trace(n, {"k": "perceive", "title": title, "situation": situation, "items": items,
-                      "nav": [h["gid"] for h in hits]})
+                      "nav": [h["gid"] for h in hits], **({"inherit": inherit, "lineage": self.lineage.born(c)}
+                                                         if derived else {})})
         return True
 
     # ----- the estimate and its approval: the plan goes to the user before any sub-context
@@ -1230,8 +1278,10 @@ class Journey:
         c = self.mem.card(n)
         b = c.get("budget") or {}
         parts = [f"[OBJECTIVE c{n}] {c.get('title')}\n{clip(c.get('situation'), 700)}",
+                 self.lineage.pinned(c),
                  f"[REQUEST] {clip((c.get('requests') or [{}])[-1].get('text'), 1200)}",
                  "[PLAN]\n" + self.plan_lines(c)]
+        parts = [x for x in parts if x]
         steers = c.get("steers") or []
         if steers:
             parts.append("[STEERS] the user's words (latest last; ★ = new)\n" + "\n".join(
@@ -1318,7 +1368,11 @@ class Journey:
         hits = self.navigate(f"{it['text']} {title}", n, k, 5)
         self.mark_navigated(n, k, hits, 0.3, "shown")
         db_on = self.db_flavoured(it["text"], title, c.get("situation"))
-        system = SUB.replace("@DB", DB_BLOCK if db_on else "")
+        system = SUB.replace("@DB", DB_BLOCK if db_on else "").replace(
+            "@PARENT", ' {"action":"parent","open":"c1.2"}                              the context this one was born from '
+                       '([LINEAGE]) and ITS parents, freely: "open" a step (c1.2: its full result, facts, evidence paths, '
+                       'every turn) or a context (c1) whole · "query" searches them all · no argument: the map\n'
+            if self.lineage.parents(mem.card(n)) else "")
         ctx = self.sub_context(n, k, quota, hits, db_on, revisit)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": ctx}]
         mem.trace(n, {"k": "delve", "sub": sid, "quota": quota, "mode": mode, "why": why})
@@ -1510,6 +1564,11 @@ class Journey:
                                                       int(x['k']) != k else "") for x in c.get("plan") or []),
                  f"[SUB {mem.sid(n, k)}] {it['text']}\nmode {s.get('mode') or 'session'} · quota {quota} turns"
                  f" · your files: {short_path(mem.files_dir(n, k))}"]
+        if self.lineage.parents(c):
+            parts.insert(2, self.lineage.pinned(c))
+            near = self.lineage.for_step(c, str(it.get("text") or ""))
+            if near:
+                parts.append(near)
         if revisit:
             vis = s.get("visits") or []
             parts.append(f"[EARLIER VISITS] {len(vis) - 1} before: last result ({s.get('status')}): "
@@ -1704,9 +1763,9 @@ class Journey:
             self.base.save_event(dict(ev, status="done" if end == "done" else "waiting" if end == "timeout" else "ended",
                                       end=end, answer=clip(text, 600), ended=utc_now()))
         if end == "done":
-            self.say(f" ◆ c{n}: ", "done", n)
+            self.say(f" ◆ c{n}: ", "answer_head", n)     # as before, on XPFI's blue background
             for ln in text.split("\n"):
-                self.say(f"   {ln}", "say", n)
+                self.say(f"   {ln}", "answer", n)
         elif end not in ("timeout", "rejected"):        # approve() said it already
             self.say(f"   ◇ c{n} ({end}): {clip(text, 600)}", "warn", n)
         if nxt:
@@ -1855,51 +1914,148 @@ class Journey:
         return False
 
     def run_shell(self, n: int, cmd: str, cwd: str, timeout: float, out_path: str) -> Tuple[int, float, bool]:
-        """Run cmd (bash -c) with its output streamed to out_path; returns (code, ms, timed_out). <C-c> kills it."""
+        """Run cmd (bash -c) with its output streamed to out_path; returns (code, ms, timed_out). <C-c> kills it.
+        It has no terminal (its own session: a password prompt on /dev/tty fails at once instead of grabbing the
+        user's screen), but its stdin is open: when its output stalls on a question (--input-wait s), the user's
+        typed answer goes in (time spent waiting for it does not count against the timeout); ===ty / ===eof feed
+        it at any time."""
         t0 = time.time()
         env = dict(os.environ)
         env.setdefault("TERM", "dumb")
         env["PAGER"] = "cat"
         env["GIT_PAGER"] = "cat"
         cap = int(getattr(self.args, "shell_max_bytes", 64 << 20) or (64 << 20))
-        timed_out = False
+        stall = max(0.3, float(getattr(self.args, "input_wait", 2.0) or 2.0))
+        timed_out, waited = False, 0.0
         with open(out_path, "wb") as out:
-            p = subprocess.Popen(["bash", "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            p = subprocess.Popen(["bash", "-c", cmd], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, env=env, start_new_session=True)
-            total = [0]
+            live = {"p": p, "n": n, "cmd": cmd, "lock": threading.Lock(), "out": out, "total": 0, "last": time.time(),
+                    "tail": b"", "closed": False}
+            self.lives[n] = live
 
             def pump():
                 while True:
-                    chunk = p.stdout.read(65536)
+                    chunk = p.stdout.read1(65536)       # what there is: a prompt comes without a newline
                     if not chunk:
                         break
-                    if total[0] < cap:
-                        out.write(chunk[:cap - total[0]])
-                    total[0] += len(chunk)
+                    with live["lock"]:
+                        if live["total"] < cap:
+                            out.write(chunk[:cap - live["total"]])
+                            out.flush()
+                        live["total"] += len(chunk)
+                        live["tail"] = (live["tail"] + chunk)[-600:]
+                        live["last"] = time.time()
 
             th = threading.Thread(target=pump, daemon=True)
             th.start()
-            while p.poll() is None:
-                if self.a.stopped() or time.time() - t0 > timeout:
-                    timed_out = not self.a.stopped()
+            asked = -1
+            try:
+                while p.poll() is None:
+                    if self.a.stopped() or time.time() - t0 - waited > timeout:
+                        timed_out = not self.a.stopped()
+                        break
+                    if not live["closed"] and live["total"] != asked and time.time() - live["last"] >= stall:
+                        tail = live["tail"].decode("utf-8", "replace").replace("\r", "")
+                        line = tail.rstrip("\n").rsplit("\n", 1)[-1].strip()
+                        # a question: a prompt-like line with no newline after it, or an explicit y/n one
+                        if line and ((not tail.endswith("\n") and PROMPT_RE.search(line)) or YN_RE.search(line)):
+                            asked = live["total"]
+                            w0 = time.time()
+                            self.ask_input(n, cmd, line, live)
+                            waited += time.time() - w0
+                            live["last"] = time.time()
+                            continue
+                    time.sleep(0.05)
+            finally:
+                if p.poll() is None:
                     for sig in (signal.SIGTERM, signal.SIGKILL):
                         try:
                             os.killpg(p.pid, sig)
-                        except OSError:
-                            pass
+                        except (OSError, AttributeError):
+                            try:
+                                p.kill()
+                            except OSError:
+                                pass
                         try:
                             p.wait(2)
                             break
                         except subprocess.TimeoutExpired:
                             continue
-                    break
-                time.sleep(0.05)
-            th.join(3)
-            if total[0] > cap:
-                out.write(f"\n…(output cut at {human(cap)} of {human(total[0])})\n".encode())
+                th.join(3)
+                self.lives.pop(n, None)
+                try:
+                    p.stdin.close()
+                except (OSError, ValueError):
+                    pass
+            if live["total"] > cap:
+                out.write(f"\n…(output cut at {human(cap)} of {human(live['total'])})\n".encode())
         if self.a.stopped():
             raise Cancelled()
         return (p.returncode if p.returncode is not None else -9), (time.time() - t0) * 1000, timed_out
+
+    def ask_input(self, n: int, cmd: str, line: str, live: dict):
+        """The command's output stalled on a question: the user types the answer in INPUT (a secret one is
+        never shown, logged or kept: the output gets a marker instead)."""
+        secret = bool(ASK_SECRET_RE.search(line))
+        wait = float(getattr(self.args, "input_timeout", 300) or 300)
+        self.say(f" │   {'🔒' if secret else '⌨'} its command asks: {clip(mask_text(line), 200)}", "ask", n)
+        self.say(" │     type the answer in INPUT" + (" (hidden: i opens a hidden input)" if secret else "")
+                 + " · ^D closes its input · ===x stops it", "dim", n)
+        stop, seen = threading.Event(), live["total"]
+
+        def watch():          # it went on by itself (more output, or it ended): it was not waiting for an answer
+            while not stop.wait(0.3):
+                if live["p"].poll() is not None or live["total"] != seen:
+                    p = self.a.pending
+                    if p and p.get("live") is live:
+                        self.a.answer(GONE)
+                    return
+
+        th = threading.Thread(target=watch, daemon=True)
+        th.start()
+        try:
+            ans = self.a.wait_user("secret" if secret else "input", f"{clip(line1(mask_text(cmd)), 80)} asks: "
+                                                                    f"{clip(mask_text(line), 160)}", n, timeout=wait,
+                                   live=live)
+        finally:
+            stop.set()
+        if ans == GONE:
+            self.say(" │     (it went on by itself: no answer needed)", "dim", n)
+        elif ans == TIMEOUT:
+            self.feed(live, None, f"⟨no answer within {int(wait)} s: its input was closed⟩")
+        elif ans is None or EOF_RE.match(ans):
+            self.feed(live, None, "⟨you closed its input (EOF)⟩")
+        else:
+            self.feed(live, ans, "⟨hidden answer typed (not kept)⟩" if secret else f"⟨you typed: {ans}⟩")
+
+    def feed(self, live: dict, text: Optional[str], mark: str):
+        """text + newline into the command's stdin (None: close it); the output file gets mark instead of the text."""
+        with live["lock"]:
+            try:
+                live["out"].write(("\n" + mark + "\n").encode())
+                live["out"].flush()
+            except (OSError, ValueError):
+                pass
+            try:
+                if text is None:
+                    live["p"].stdin.close()
+                    live["closed"] = True
+                else:
+                    live["p"].stdin.write((text + "\n").encode())
+                    live["p"].stdin.flush()
+            except (OSError, ValueError):
+                live["closed"] = True
+
+    def live_input(self, n: int, text: Optional[str]) -> str:
+        """===ty <text> / ===eof: into the stdin of the command running in context n (0: base), unasked."""
+        live = self.lives.get(n)
+        if not live or live["p"].poll() is not None:
+            return "no command is running there"
+        if live["closed"]:
+            return "its input is closed already"
+        self.feed(live, text, "⟨you closed its input (EOF)⟩" if text is None else f"⟨you typed: {text}⟩")
+        return "its input is closed (EOF)" if text is None else "sent to its input"
 
     def do_shell(self, n: int, k: int, act: dict, st: dict, what: str = "shell") -> str:
         cmd = str(act.get("cmd") or act.get("command") or act.get("q") or "").strip()
@@ -1908,6 +2064,9 @@ class Journey:
         cwd = os.path.expanduser(str(act.get("cwd") or "")) or self.card_cwd(n)
         if not os.path.isdir(cwd):
             return f"Error: no folder {cwd}"
+        reason = self.handoff_reason(cmd)
+        if reason:
+            return self.handoff(n, k, cmd, str(act.get("name") or slug(cmd, 24)), str(act.get("why") or ""), reason)
         level, why = classify_shell(cmd)
         if not self.allowed_shell(n, cmd, level, why, what):
             self.mem.audit(who="xpfi", c=n, op="shell", target=short_path(cwd), text=mask_text(cmd), level=level,
@@ -1930,6 +2089,130 @@ class Journey:
         self.show_data(n, k, text, what, cmd, rec, ms, error=not ok and not text.strip())
         head = f"exit {code}{' (timed out after ' + str(int(timeout)) + ' s)' if timed_out else ''} · {ms:.0f} ms · " \
                f"{rec['lines']} lines"
+        return self.attach(text, rec, head, tail)
+
+    # ----- a script the user runs (privilege, long, messy quoting); xpfi reads the log it writes
+    def handoff_reason(self, cmd: str) -> str:
+        if PRIV_RE.search(cmd):
+            return "it needs privilege"
+        lines = cmd.count("\n") + 1
+        if lines >= int(getattr(self.args, "handoff_lines", 12) or 12):
+            return f"a long script ({lines} lines)"
+        if len(cmd) >= int(getattr(self.args, "handoff_chars", 1500) or 1500):
+            return f"a long command ({len(cmd)} chars)"
+        if cmd.count("'\"'\"'") + cmd.count('\\\\"') + cmd.count("\\'") + cmd.count('\\\\\\') >= 3:
+            return "its quoting is messy"
+        return ""
+
+    def do_script(self, n: int, k: int, act: dict, st: dict) -> str:
+        body = str(act.get("text") or act.get("script") or act.get("cmd") or act.get("body") or "").strip()
+        if not body:
+            return 'Error: script needs "text" (the script itself)'
+        why = str(act.get("why") or act.get("reason") or "")
+        reason = "it needs privilege" if PRIV_RE.search(body) else (why or "a script for you to run")
+        return self.handoff(n, k, body, str(act.get("name") or "script"), why if why != reason else "", reason)
+
+    def handoff(self, n: int, k: int, body: str, name: str, why: str, reason: str) -> str:
+        """Write the script down (it logs itself), show it, and ask the user to run it in their own terminal; the
+        log's end marker (or y) brings its output back. r: xpfi runs it here (never when it needs privilege)."""
+        a, mem = self.a, self.mem
+        priv = bool(PRIV_RE.search(body))
+        name = slug(name, 40) or "script"
+        d = mem.files_dir(n, k)
+        path = os.path.join(d, f"{name}.sh")
+        i = 1
+        while os.path.exists(path):
+            i += 1
+            path = os.path.join(d, f"{name}-{i}.sh")
+        log = path[:-3] + ".log"
+        run = f"bash {shlex.quote(path)}"
+        inner = ""
+        lines = body.split("\n")
+        if lines and lines[0].startswith("#!"):
+            interp = lines[0][2:].strip()
+            if re.search(r"(^|/)(env\s+)?(ba|z|k|da)?sh\b", interp):
+                body = "\n".join(lines[1:])          # a shell script: it goes under the head as is
+            else:                                    # another language: its file, run by the head
+                inner = path[:-3] + ".body"
+                dg.atomic_write(inner, body + "\n")
+                body = f"{interp} {shlex.quote(inner)} \"$@\""
+        sid = mem.sid(n, k) if n else "base"
+        head = (HANDOFF_HEAD.replace("@SID", sid).replace("@NAME", name).replace("@TS", utc_now())
+                .replace("@WHY", line1(reason + (f"; {why}" if why else ""), 200)).replace("@RUN", run)
+                .replace("@LOGSHOW", short_path(log)).replace("@LOG", shlex.quote(log)))
+        script = head + body.rstrip() + "\n"
+        dg.atomic_write(path, script)
+        try:
+            os.chmod(path, 0o755)
+        except OSError:
+            pass
+        rec = self.evidence(n, k, "script", script, name, path=path, reason=reason)
+        self.show_data(n, k, script, "script (you run it)", name, rec)
+        mem.audit(who="xpfi", c=n, op="handoff", target=short_path(path), text=mask_text(clip(body, 600)), level="user",
+                  approval="the user runs it", ok=True)
+        self.say(f" │ 📜 {'base' if not n else sid} hands you a script ({reason})" + (f": {clip(why, 160)}" if why else ""),
+                 "ask", n)
+        self.say(f" │    run it yourself in a terminal:  {run}", "ask", n)
+        self.say(f" │    it logs to {short_path(log)}; xpfi reads that log when it ends (TAPE shows the script)", "dim", n)
+        self.say(" │    y / done: it ran · " + ("" if priv else "r: xpfi runs it here · ") + "n: skip · or your words",
+                 "ask", n)
+        wait = float(getattr(self.args, "handoff_timeout", 3600) or 3600)
+        for _ in range(4):
+            since = time.time() - 1
+            stop = threading.Event()
+
+            def watch():                     # the log's end marker: the user ran it, no need to say y
+                while not stop.wait(1.0):
+                    try:
+                        if os.path.getmtime(log) >= since and re.search(r"^== xpfi script .* · exit -?\d+", open(
+                                log, encoding="utf-8", errors="replace").read()[-4000:], re.M):
+                            p = a.pending
+                            if p and p.get("kind") == "handoff" and p.get("path") == path:
+                                a.answer(RAN)
+                            return
+                    except OSError:
+                        continue
+
+            th = threading.Thread(target=watch, daemon=True)
+            th.start()
+            try:
+                ans = a.wait_user("handoff", f"run {short_path(path)} ({reason})", n, timeout=wait, path=path)
+            finally:
+                stop.set()
+            if ans == TIMEOUT:
+                return (f"System: the user has not run the script within {int(wait)} s. It stays at {path} (its log: "
+                        f"{log}): go on without it, or end with result and say the user must run it.")
+            t = (ans or "").strip()
+            if t == RAN or YES_RE.match(t) or t.lower() in ("done", "ran", "ran it", "finished"):
+                return self.handoff_log(n, k, name, path, log, "the user" if t != RAN else "the user (its log ended)")
+            if t.lower() in ("r", "run", "run it", "run it here"):
+                if priv:
+                    self.say(" │    it needs privilege: xpfi cannot run it here — run it yourself (y when done) or n",
+                             "warn", n)
+                    continue
+                self.say(f" │    ▶ xpfi runs {short_path(path)} (you said r)", "move", n)
+                mem.audit(who="xpfi", c=n, op="shell", target=short_path(self.card_cwd(n)), text=run, level="write",
+                          approval="user: r (handoff)", ok=True)
+                tmo = float(getattr(self.args, "shell_timeout_max", 1800) or 1800)
+                self.run_shell(n, run, self.card_cwd(n), tmo, os.devnull)
+                return self.handoff_log(n, k, name, path, log, "xpfi (you said r)")
+            if NO_RE.match(t) or t.lower() in ("skip", "later"):
+                return f"System: the user did not run the script (it stays at {path})."
+            return f"[USER] {t}\n(the script was not run; it stays at {path})"
+        return f"System: the script was not run (it stays at {path})."
+
+    def handoff_log(self, n: int, k: int, name: str, path: str, log: str, who: str) -> str:
+        if not os.path.exists(log):
+            return (f"System: {who} says it ran, but there is no log at {log} (run elsewhere, or its output went "
+                    "somewhere else?). Ask the user, or go on without it.")
+        time.sleep(0.3)                                # tee writes the last lines just after the script ends
+        text, nlines, tail = read_output(log, self.inline_cap() * 4 + 65536)
+        m = re.findall(r"^== xpfi script .* · exit (-?\d+)", text + "\n" + "\n".join(tail or []), re.M)
+        code = int(m[-1]) if m else None
+        rec = self.evidence(n, k, "script-log", text, name, ok=code == 0, path=log, exit=code, nlines=nlines)
+        self.show_data(n, k, text, "script log", name, rec, error=code not in (0, None))
+        head = f"[script {name} · run by {who} · " + (f"exit {code}" if code is not None else "still running or "
+                                                       "killed: no exit line yet") + f" · its log {short_path(log)}]"
         return self.attach(text, rec, head, tail)
 
     # ----- peek: a file part by part
@@ -2336,6 +2619,30 @@ class Journey:
         return "\n".join(outs)
 
     # ----- navigation
+    def do_parent(self, n: int, k: int, act: dict, st: dict) -> str:
+        """Free access to the lineage (the parents, their parents …): no query = the map, "query" = search, "open" =
+        a whole step or context. Each read is kept whole as evidence of this step and attached whole only when it
+        fits (else its path and a preview: peek pages through it); the path leads, so it survives when old turns
+        are cut."""
+        L = self.lineage
+        c = self.mem.card(n)
+        if not L.parents(c):
+            return "this context was not born from another one (no parent)"
+        ref = str(act.get("open") or act.get("ref") or act.get("sub") or act.get("step") or "").strip()
+        q = str(act.get("query") or act.get("text") or act.get("q") or "").strip()
+        if ref:
+            text, label = L.open(c, ref)
+            if text.startswith("Error"):
+                return text
+        elif q:
+            text, label = L.search(c, q, top=12), f"search {clip(q, 40)}"
+        else:
+            text, label = L.map(c), "map"
+        text = mask_text(text)
+        rec = self.evidence(n, k, "parent", text, what=label)
+        self.strace(n, k, {"k": "parent", "what": label, "e": rec["e"]})
+        return self.attach(text, rec, head=f"[lineage · {label} · kept whole as e{rec['e']}: {short_path(rec['path'])}]")
+
     def do_recall(self, n: int, k: int, act: dict, st: dict) -> str:
         q = str(act.get("query") or act.get("text") or "").strip()
         hits = self.navigate(q, n, k, 8)

@@ -45,7 +45,7 @@ from urllib.parse import quote, unquote, urlparse
 
 import xpfi_db as db
 import xpfi_render as rd
-from xpfi_graph import clip, line1, utc_now, when
+from xpfi_graph import clip, line1, replace as safe_replace, utc_now, when
 from xpfi_render import log_level
 
 
@@ -591,7 +591,7 @@ def stream_cmd(cmd: List[str], path: str, timeout: float, cancel=None) -> str:
         except OSError:
             pass
         raise ContainerError(why[0] if why else (line1(text, 400) or f"exit {rc}"))
-    os.replace(part, path)
+    safe_replace(part, path)
     return text
 
 
@@ -1408,7 +1408,7 @@ def backup(dock: "ContainerCLI", conn: str, cfg: dict, engine: str, container: s
             u = urlparse(db.expand(cfg["url"]))
             stream_cmd(["redis-cli", "-h", u.hostname or "127.0.0.1", "-p", str(u.port or 6379)] + redis_auth(cfg) +
                        ["--rdb", path + ".x"], path + ".ignored", timeout, cancel)
-            os.replace(path + ".x", path)
+            safe_replace(path + ".x", path)
             try:
                 os.remove(path + ".ignored")
             except OSError:
@@ -1425,7 +1425,7 @@ def backup(dock: "ContainerCLI", conn: str, cfg: dict, engine: str, container: s
         finally:
             dst.close()
             src.close()
-        os.replace(path + ".part", path)
+        safe_replace(path + ".part", path)
         return {"path": path, "method": "sqlite online backup", "note": ""}
     if engine == "duckdb":
         import duckdb
@@ -1446,7 +1446,7 @@ def backup(dock: "ContainerCLI", conn: str, cfg: dict, engine: str, container: s
                 n += 1
                 if cancel is not None and cancel.is_set():
                     raise ContainerError("stopped by the user")
-        os.replace(path + ".part", path)
+        safe_replace(path + ".part", path)
         return {"path": path, "method": "memgraph DUMP DATABASE (the whole instance)", "note": f"{n} statements"}
     if engine == "clickhouse":
         import requests
@@ -1674,7 +1674,7 @@ class Ops:
             for ext in (".json", ".log.jsonl"):
                 a, b = os.path.join(mem.home, "base", "equipment", "schema", OLD + ext), os.path.join(mem.home, "base", "equipment", "schema", SCHEMA + ext)
                 if os.path.exists(a) and not os.path.exists(b):
-                    os.replace(a, b)
+                    safe_replace(a, b)
             tr = mem.state.get("trusted") or {}
             if OLD in tr:
                 tr[ACTION] = list(dict.fromkeys((tr.get(ACTION) or []) + (tr.pop(OLD) or [])))

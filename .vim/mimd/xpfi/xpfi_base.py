@@ -506,9 +506,9 @@ class BaseChat:
                             "raw": "(a pocket note: its text is not kept)" if private else clip(j.mask(raw), 2000)})
             if kind == "reply":
                 reply = str(act.get("text") or act.get("answer") or "").strip() or "(no words)"
-                self.say(" ⌂ xpfi:", "done")
+                self.say(" ⌂ xpfi:", "banswer_head")         # as before, on BASE's olive background
                 for ln in reply.split("\n")[:40]:
-                    self.say(f"   {ln}", "say")
+                    self.say(f"   {ln}", "banswer")
                 self.log("xpfi", "reply", reply)
                 self.cop("reply", "⌂ xpfi: " + clip(line1(reply), 200), reply if "\n" in reply else "")
                 ended = True

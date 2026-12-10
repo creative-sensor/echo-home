@@ -165,7 +165,18 @@ HELP = f"""xpfi {VERSION} — a free general-purpose agent. BASE is its home, wi
 click on BASE): a casual chat at home. xpfi handles a line there at once, in at most 3 turns (--base-turns: a look, a
 lookup, a small fix in the base); a bigger job gets a suggested journey: ==== (or y) launches it, ==== <goal> launches
 your own (queued when one is at work). What was said at base within the last hour goes with a new journey into its
-situation. xpfi keeps the base: pocket, equipment, navigation, and RESOURCE: every endpoint it used in a task, in
+situation. ====c1 <text> or ====c1.6 <text> (at base or in any console) opens a journey BORN FROM c1, c1.6 naming the
+step that gives birth to it (the emphasis; ====c1.6,c3 <text>: from several). The parent is never copied in: perceive
+reads a capped digest of it ([LINEAGE]: the focus step whole, its answer, the user's words, its other steps nearest
+the new words; --lineage-chars) and distils the conditions to keep (card "inherit"), pinned to every pick and step;
+each step also gets the parent's lines nearest it ([FROM PARENT]). A step has FREE access to the whole lineage (the
+parents, their parents …) with the "parent" action: the map, a search, or "open" a step or a context whole (full
+result, facts, evidence paths, every turn). Each read is kept whole as evidence of the step and attached whole only
+when it fits, else its path and a preview to peek through; its path leads, so it survives when old turns are cut.
+A command that asks (Name? · [y/N] · Password:) gets your answer typed in INPUT (a secret: hidden, never kept;
+===ty <text> / ===eof feed a running command unasked). What needs privilege (sudo …), a long command or messy quoting
+becomes a SCRIPT FOR YOU: c<n>/c<n>.<k>/files/<name>.sh, which logs itself; run `bash <path>` in your terminal and
+xpfi reads the log when it ends (r: xpfi runs it here, never with sudo · n: skip). xpfi keeps the base: pocket, equipment, navigation, and RESOURCE: every endpoint it used in a task, in
 base/resource/<class>/<instance>.md, classified by xpfi and recalled for later tasks (===re lists them, ===re
 <class/instance> shows one in COP, ===re classify). For a journey, xpfi perceives the
 situation, sets the context's title to the objective and plans a flat list of steps, each with a turn estimate. The
@@ -655,7 +666,8 @@ class Memory:
             return False
 
     def card(self, n: int) -> dict:
-        return dg.load_yaml(os.path.join(self.cdir(n), "card.yaml"), {}) or {}
+        with self.lock:      # save() renames onto card.yaml under it: on Windows an open reader makes that rename fail
+            return dg.load_yaml(os.path.join(self.cdir(n), "card.yaml"), {}) or {}
 
     def save(self, c: dict, graph: bool = True):
         n = int(c["n"])
@@ -1336,7 +1348,7 @@ class Memory:
         with self.lock:
             try:
                 if os.path.getsize(path) > 20 * 1024 * 1024:
-                    os.replace(path, os.path.join(self.home, f"audit.{ops.stamp()}.jsonl"))
+                    dg.replace(path, os.path.join(self.home, f"audit.{ops.stamp()}.jsonl"))
             except OSError:
                 pass
             dg.append_jsonl(path, rec)
@@ -1921,10 +1933,11 @@ class Agent:
             self.jobs.append(("pull", n))
             self.cv.notify_all()
 
-    def new_context(self, text: str, tail: Optional[int]):
-        """A new journey (from base): queued behind the one at work, never cutting it."""
+    def new_context(self, text: str, tail: Optional[int], parents: Optional[List[dict]] = None):
+        """A new journey (from base, or ====c1.6 <text>: born from c1, its step 6 the emphasis): queued behind the one
+        at work, never cutting it."""
         with self.lock:
-            self.jobs.append(("new", text, tail))
+            self.jobs.append(("new", text, tail, list(parents or [])))
             self.cv.notify_all()
 
     def resume(self, n: int, text: str):
@@ -1976,12 +1989,14 @@ class Agent:
         return False
 
     def wait_user(self, kind: str, text: str, c: Optional[int] = None, cancel: bool = True,
-                  timeout: Optional[float] = None) -> Optional[str]:
-        """The user's answer; TIMEOUT when a timeout (s) passes without one."""
+                  timeout: Optional[float] = None, **extra) -> Optional[str]:
+        """The user's answer; TIMEOUT when a timeout (s) passes without one (extra: kept in the pending, e.g. the
+        handoff script's path)."""
         with self.plock:
             ev = threading.Event()
             deadline = time.time() + timeout if timeout else None
-            self.pending = {"kind": kind, "text": text, "event": ev, "answer": None, "c": c, "deadline": deadline}
+            self.pending = {"kind": kind, "text": text, "event": ev, "answer": None, "c": c, "deadline": deadline,
+                            **extra}
             self.out("", "bell", c)
             try:
                 while not ev.wait(0.2):
@@ -2055,7 +2070,7 @@ class Agent:
             try:
                 if job[0] == "new":
                     tail = job[2]
-                    c = self.open_context(job[1], tail)
+                    c = self.open_context(job[1], tail, parents=job[3] if len(job) > 3 else None)
                     if c:
                         self.run_request(c, job[1], "user")
                 elif job[0] == "event":
@@ -2144,11 +2159,12 @@ class Agent:
             self.jobs.append(("event", ev))
             self.cv.notify_all()
 
-    def open_context(self, text: str, tail: Optional[int], origin: str = "user", event: Optional[dict] = None
-                     ) -> Optional[int]:
+    def open_context(self, text: str, tail: Optional[int], origin: str = "user", event: Optional[dict] = None,
+                     parents: Optional[List[dict]] = None) -> Optional[int]:
         mem = self.mem
         prev = tail if tail and mem.exists(tail) else None
-        pc = mem.card(prev) if prev else {}
+        parents = [p for p in parents or [] if mem.exists(int(p.get("n") or 0))]
+        pc = mem.card(prev) if prev else mem.card(int(parents[0]["n"])) if parents else {}
         conn = self.guess_conn(text)
         if not conn and pc.get("conn"):
             conn = pc["conn"]
@@ -2162,7 +2178,13 @@ class Agent:
             cc.update(origin=origin, cwd=cwd, plan=[], situation="", walk=[], steers=[])
             if event:
                 cc["event"] = event.get("id")
+            if parents:
+                cc["parents"] = parents
         mem.update(n, first)
+        for p in parents:      # born from: the focus step (a sub-context node) or the whole parent
+            pk = p.get("k")
+            to = mem.sg(int(p["n"]), int(pk)) if pk and mem.graph.get(mem.sg(int(p["n"]), int(pk))) else mem.cg(int(p["n"]))
+            mem.graph.edge(mem.cg(n), "DERIVED_FROM", to, ts=utc_now(), focus=f"c{p['n']}.{pk}" if pk else "")
         if event:
             mem.graph.edge(f"{mem.space}:e{event.get('id')}", "DISPATCHED", mem.cg(n), ts=utc_now())
             ev = dict(event, status="dispatched", c=n)
@@ -2171,8 +2193,9 @@ class Agent:
         mem.save_state()
         hits = mem.recall(text + " " + (pc.get("title") or ""), n, k=self.args.links)
         links = []
+        born = {mem.cg(int(p["n"])) for p in parents}
         for h in hits:
-            if prev and h["gid"] == mem.cg(prev):
+            if (prev and h["gid"] == mem.cg(prev)) or h["gid"] in born:
                 continue
             if h["kind"] in ("context", "fact", "tool"):
                 mem.graph.bump(mem.cg(n), "RELATED", h["gid"], 1.0, "recall", last=utc_now())
@@ -2184,6 +2207,9 @@ class Agent:
         self.say(f"» {clip(text, 2000)}", "user", n)
         if prev:
             self.say(f"   tail → c{prev} \"{clip(pc.get('title'), 60)}\"", "move", n)
+        for p in parents:
+            self.say(f"   ⤴ born from c{p['n']}" + (f".{p['k']} \"{clip(p.get('item'), 70)}\" of" if p.get("k") else "")
+                     + f" c{p['n']} \"{clip(p.get('title'), 60)}\"", "move", n)
         if conn:
             self.say(f"   connection {self.conn_line(conn)}", "move", n)
         for ln in links[:5]:

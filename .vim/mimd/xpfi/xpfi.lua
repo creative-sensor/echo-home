@@ -24,7 +24,7 @@
 --
 -- One context at a time in XPFI, TAPE and CONTEXT: the current one, or the one under CONTEXTS' cursor. BASE has a
 -- conversation of its own (gb, or a click on BASE): a line typed there launches a new journey. A context's console
--- (↪ c3 prompt) steers that context only. A new journey's plan and its turn estimate come to you first: y / y 20 / n /
+-- (↪ c3 on INPUT) steers that context only. A new journey's plan and its turn estimate come to you first: y / y 20 / n /
 -- your words (60 s, counted down in XPFI's header; then the plan waits). No floats: a cell in full shows in XPFI.
 --
 --   :Xpfi [args]        start / go to the xpfi tab / back to your tab (xpfi1, xpfik; backend args from g:xpfi_args)
@@ -35,7 +35,10 @@
 -- Options: g:xpfi_python, g:xpfi_args (list), g:xpfi_bottom_height (rows or a fraction; 0.32),
 --          g:xpfi_base_width (0.22), g:xpfi_schema_height (rows or a fraction of the left column; 0.5),
 --          g:xpfi_card_width (1/3), g:xpfi_llm_width (0.32), g:xpfi_iface_width (0.24), g:xpfi_ctxs_height,
---          g:xpfi_query_height (8), g:xpfi_ops_height (14), g:xpfi_toggle_key, g:xpfi_no_autostart.
+--          g:xpfi_query_height (8), g:xpfi_ops_height (14), g:xpfi_toggle_key, g:xpfi_no_autostart,
+--          g:xpfi_input_max (INPUT grows to 8 rows), g:xpfi_history_file (stdpath("data")/xpfi_history).
+-- INPUT, under XPFI's console: a normal buffer you write in. <CR> sends it all (insert or normal mode) · <C-j> a new
+--        line · <Up>/<Down> a screen row, and past its first / last row the previous / next entry of the history.
 -- In the tab: <Tab>/<S-Tab> next/previous pane · q back to your tab · i the input · <C-c> stop after this turn ·
 --        . back to the current context · gb the base conversation · S SCHEMA · Q QUERY · O OPS.
 -- Panes: n the base conversation (a new journey) · c resume · x stop · / recall · r redraw.
@@ -81,10 +84,8 @@ local SCRIPT_DIR = native(fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":
 local NS = api.nvim_create_namespace("xpfi")
 local NS_DOC = api.nvim_create_namespace("xpfi_doc")
 local NS_DATA = api.nvim_create_namespace("xpfi_data")
-local NS_PROMPT = api.nvim_create_namespace("xpfi_prompt")
 --- the prompt chip says where a line goes: at base it launches a journey, in a context's console it steers that context
 local function prompt_chip(n) return (n == 0 or n == nil) and " ⌂ BASE " or (" ↪ c" .. tostring(n) .. " ") end
-local function prompt_of(n) return prompt_chip(n) .. " " end
 local BOTTOM = { "chat", "log", "iface" }
 local BADGE = { chat = "XPFI", log = "LLM", iface = "IFACE" }
 local COLOR = { chat = "Main", log = "Llm", iface = "Iface" }
@@ -170,7 +171,7 @@ local function set_hl()
     if style then spec[style] = true; spec.cterm = { [style] = true } end
     d(name, spec)
   end
-  -- the console: text colours only, no background on any line
+  -- the console: text colours only, no background on any line (but xpfi's answers, above: a background only)
   t("XpfiTitle", C.cyan, 31, "bold")
   t("XpfiTurn", C.grey, 246)
   t("XpfiAct", C.blue, 24)
@@ -183,6 +184,11 @@ local function set_hl()
   t("XpfiAsk", C.purple, 96, "bold")
   t("XpfiDone", C.green, 100, "bold")
   d("XpfiDim", { link = "Comment" })
+  -- xpfi's answers: their text as before, on a background to the window's edge (user, 2026-12-10): a journey's in
+  -- XPFI's blue, the base chat's in BASE's olive
+  d("XpfiAns", light and { bg = "#e1ecf4", ctermbg = 189 } or { bg = "#1b2a3c", ctermbg = 236 })
+  d("XpfiBAns", light and { bg = "#e8ebd0", ctermbg = 230 } or { bg = "#252914", ctermbg = 235 })
+  d("XpfiInput", {}) -- the other lines of a several-line input: as typed text
   t("XpfiMove", C.cyan, 31)
   t("XpfiUser", C.fg, fg, "bold")
   t("XpfiThink", light and "#8a8a7a" or "#7c7a70", 244, "italic")
@@ -367,14 +373,38 @@ local function append_raw(key, text, hl)
 end
 
 -- ---------------------------------------------------------------- XPFI: one console per context
+--- an answer's line: its background to the window's edge (wrapped rows too), its text coloured as before
+--- (the heading XpfiDone, the lines XpfiSay)
+local ANSWER = { XpfiAns = { "XpfiAns", "XpfiSay" }, XpfiAnsHead = { "XpfiAns", "XpfiDone" },
+  XpfiBAns = { "XpfiBAns", "XpfiSay" }, XpfiBAnsHead = { "XpfiBAns", "XpfiDone" } }
+local function answer_line(buf, ns, row, text, group)
+  local bg, fg = unpack(ANSWER[group])
+  pcall(api.nvim_buf_set_extmark, buf, ns, row, 0, { line_hl_group = bg, priority = 40 })
+  pcall(api.nvim_buf_set_extmark, buf, ns, row, 0, { end_col = #text, hl_group = fg, priority = 60 })
+end
+
 local function put_lines(buf, ns, at, lines, hls, replace_to)
   api.nvim_buf_set_lines(buf, at, replace_to or at, false, lines)
   for _, h in ipairs(hls or {}) do
-    pcall(api.nvim_buf_set_extmark, buf, ns, at + h[1], h[2], { end_col = h[3], hl_group = h[4], priority = 60 })
+    if ANSWER[h[4]] then
+      answer_line(buf, ns, at + h[1], lines[h[1] + 1] or "", h[4])
+    else
+      pcall(api.nvim_buf_set_extmark, buf, ns, at + h[1], h[2], { end_col = h[3], hl_group = h[4], priority = 60 })
+    end
   end
 end
 
-local function chat_end(buf) return api.nvim_buf_line_count(buf) - 1 end -- before the prompt line
+--- the console is a read-only log (you type in INPUT, under it): lines go after its last one
+local function chat_put(buf, lines, hls, whole)
+  local at, to = api.nvim_buf_line_count(buf), nil
+  if whole or (at == 1 and api.nvim_buf_get_lines(buf, 0, 1, false)[1] == "") then
+    at, to = 0, -1
+    api.nvim_buf_clear_namespace(buf, NS, 0, -1)
+  end
+  vim.bo[buf].modifiable = true
+  put_lines(buf, NS, at, lines, hls, to)
+  vim.bo[buf].modifiable = false
+end
 
 local function chat_render(n, msg)
   local buf = S.chats[n]
@@ -384,7 +414,7 @@ local function chat_render(n, msg)
     lines[i] = ln
     if nn(msg.hl) and #ln > 0 then hls[#hls + 1] = { i - 1, 0, #ln, msg.hl } end
   end
-  put_lines(buf, NS, chat_end(buf), lines, hls)
+  chat_put(buf, lines, hls)
   scroll_to_end(buf)
 end
 
@@ -392,7 +422,7 @@ local function on_hist(msg)
   local n = msg.c
   local buf, cs = S.chats[n], S.cs[n]
   if not (valid_buf(buf) and cs and cs.loading) then return end
-  put_lines(buf, NS, 0, msg.lines or {}, msg.hls or {})
+  chat_put(buf, msg.lines or {}, msg.hls or {}, true) -- the whole console up to msg.upto (gH: all of it)
   cs.loading = false
   local queued = cs.queue
   cs.queue = {}
@@ -414,6 +444,7 @@ local function route(msg)
 end
 
 local chat_buf, data_buf -- (below: they need the keys)
+local input_rows, prompt_hl -- (below: INPUT, the input's colours)
 local refresh_bars -- (below: the headers)
 
 local function chat_note(text, hl)
@@ -590,7 +621,9 @@ local function main_chips()
     local left = S.pdl and math.max(0, S.pdl - os.time()) or nil
     local k = st.pending.kind
     mid = (k == "plan" and "❓ approve the plan · y / n / words") or (k == "extend" and "❓ more turns? y / n")
-      or (k == "approve" and "❓ y/n/a") or "❓ answer"
+      or (k == "approve" and "❓ y/n/a") or (k == "input" and "⌨ its command asks · type the answer · ^D: EOF")
+      or (k == "secret" and "🔒 its command asks a secret · i: hidden input")
+      or (k == "handoff" and "📜 run the script yourself · y done / r / n") or "❓ answer"
     if left then mid = mid .. " · " .. left .. " s" end
   elseif st.awaiting then
     mid = "◆ new context"
@@ -696,7 +729,14 @@ refresh_bars = function()
     end
   end
   local st = S.state or {}
-  local w = S.wins.card
+  local w = S.wins.input
+  if valid_win(w) then
+    local n, color = shown(), chat_color() -- PROMPT!A, then the context it sends to (in its state's colours)
+    vim.wo[w].winbar = "%#Xpfi" .. color .. "Badge# PROMPT!A %#" .. prompt_hl(n) .. "#" .. esc(prompt_chip(n))
+      .. "%#Xpfi" .. color .. "Bar#"
+    vim.wo[w].winhighlight = ("WinBar:Xpfi%sBar,WinBarNC:Xpfi%sBar"):gsub("%%s", color)
+  end
+  w = S.wins.card
   if valid_win(w) then
     local c = S.card or {}
     local cur = nn(c.c) and c.c == st.current
@@ -780,9 +820,9 @@ refresh_bars = function()
 end
 
 -- ---------------------------------------------------------------- the input
-local function prompt_hl(buf)
+prompt_hl = function(n)
   local st = S and S.state or {}
-  local n = S and S.chatn[buf] or 0
+  n = n or 0
   local cur = current() or 0
   local live = n == 0 or n == cur
   if nn(st.pending) and live then return "XpfiPromptAsk" end
@@ -792,18 +832,6 @@ local function prompt_hl(buf)
   return "XpfiPrompt"
 end
 
-api.nvim_set_decoration_provider(NS_PROMPT, {
-  on_win = function(_, _, buf) return S ~= nil and S.chatn ~= nil and S.chatn[buf] ~= nil end,
-  on_line = function(_, _, buf, row)
-    if row ~= api.nvim_buf_line_count(buf) - 1 then return end
-    local line = api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
-    local n = S.chatn[buf]
-    local P = prompt_of(n)
-    if line:sub(1, #P) == P then
-      api.nvim_buf_set_extmark(buf, NS_PROMPT, row, 0, { end_col = #prompt_chip(n), hl_group = prompt_hl(buf), ephemeral = true, priority = 200 })
-    end
-  end,
-})
 
 local function submit(text, n)
   text = vim.trim(text or "")
@@ -862,9 +890,20 @@ local function sizes()
   local avail = vim.o.lines - vim.o.cmdheight - 1
   local h = math.max(6, math.min(frac(vim.g.xpfi_bottom_height, 0.32, avail), avail - 12))
   local cols = vim.o.columns
+  local iw = S.wins.input
+  local ih = valid_win(iw) and (input_rows() + 1) or 0 -- INPUT: its text (and its header), under the console
+  if ih > 0 then vim.wo[iw].winfixheight = false end
   for _, key in ipairs(BOTTOM) do
     local w = S.wins[key]
-    if valid_win(w) then pcall(api.nvim_win_set_height, w, h); vim.wo[w].winfixheight = true end
+    if valid_win(w) then
+      vim.wo[w].winfixheight = false
+      pcall(api.nvim_win_set_height, w, (key == "chat" and ih > 0) and math.max(2, h - ih - 1) or h)
+      vim.wo[w].winfixheight = true
+    end
+  end
+  if ih > 0 then
+    pcall(api.nvim_win_set_height, iw, ih)
+    vim.wo[iw].winfixheight = true
   end
   if valid_win(S.wins.log) then pcall(api.nvim_win_set_width, S.wins.log, frac(vim.g.xpfi_llm_width, 0.32, cols)) end
   if valid_win(S.wins.iface) then pcall(api.nvim_win_set_width, S.wins.iface, frac(vim.g.xpfi_iface_width, 0.24, cols)) end
@@ -907,11 +946,9 @@ local function show_ctx()
   local buf = chat_buf(n)
   local w = S.wins.chat
   if valid_win(w) and api.nvim_win_get_buf(w) ~= buf then
-    local insert = api.nvim_get_current_win() == w and fn.mode() == "i"
     api.nvim_win_set_buf(w, buf)
     chat_opts(w)
     pcall(api.nvim_win_set_cursor, w, { api.nvim_buf_line_count(buf), 0 })
-    if insert then vim.cmd("startinsert!") end
   end
   local cop = n == 0 and not S.tape_at_base and valid_buf(S.bufs.cop)
   local db = cop and S.bufs.cop or data_buf(n)
@@ -942,7 +979,7 @@ local function layout()
   end
   if not in_tab() then return end
   local W = S.wins
-  for _, key in ipairs({ "base", "schema", "data", "query", "ops", "card", "ctxs", "chat", "log", "iface" }) do
+  for _, key in ipairs({ "base", "schema", "data", "query", "ops", "card", "ctxs", "chat", "input", "log", "iface" }) do
     if W[key] and not win_in_tab(W[key]) then W[key] = nil end
   end
   if not W.data then W.data = api.nvim_open_win(data_buf(shown()), false, { split = "above", win = -1 }) end
@@ -954,6 +991,9 @@ local function layout()
   if not W.log then
     W.log = api.nvim_open_win(S.bufs.log, false, { split = "right", win = W.chat })
     pcall(api.nvim_win_set_cursor, W.log, { api.nvim_buf_line_count(S.bufs.log), 0 })
+  end
+  if not W.input and valid_buf(S.bufs.input) then
+    W.input = api.nvim_open_win(S.bufs.input, false, { split = "below", win = W.chat })
   end
   if joined() and not W.iface then
     W.iface = api.nvim_open_win(S.bufs.iface, false, { split = "right", win = W.log })
@@ -988,6 +1028,10 @@ local function layout()
     W.ops = nil
   end
   chat_opts(W.chat)
+  if valid_win(W.input) then
+    pane_opts(W.input, true)
+    vim.wo[W.input].linebreak, vim.wo[W.input].breakindent = true, true
+  end
   if valid_buf(S.bufs.cop) and api.nvim_win_get_buf(W.data) == S.bufs.cop then cop_opts(W.data) else data_opts(W.data) end
   for _, key in ipairs({ "log", "iface" }) do
     local w = W[key]
@@ -1145,21 +1189,30 @@ function M.schema(toggle)
 end
 
 -- ---------------------------------------------------------------- navigation
+--- A command asks a secret (a password …): typed hidden, never shown in the console.
+local function secret_input()
+  local p = S and S.state and nn(S.state.pending) and S.state.pending or nil
+  if not (p and p.kind == "secret") then return false end
+  vim.schedule(function()
+    local ok, v = pcall(fn.inputsecret, "🔒 " .. tostring(p.text or "secret") .. " ")
+    if ok and v and v ~= "" then send({ t = "input", text = v, c = p.c or 0 }) end
+  end)
+  return true
+end
+
 function M.focus(key)
   if not (S and S.wins) then return end
+  if key == "chat" then key = "input" elseif key == "console" then key = "chat" end -- "chat": where you type
+  if key == "input" and secret_input() then return end
   local w = S.wins[key]
+  if not valid_win(w) then w, key = S.wins.input, "input" end
   if not valid_win(w) then w, key = S.wins.chat, "chat" end
   if not valid_win(w) then return end
   api.nvim_set_current_win(w)
-  if key == "chat" then
-    pcall(api.nvim_win_set_cursor, w, { api.nvim_buf_line_count(api.nvim_win_get_buf(w)), 0 })
-    vim.cmd("startinsert!")
-  else
-    vim.cmd("stopinsert")
-  end
+  if key == "input" then vim.cmd("startinsert!") else vim.cmd("stopinsert") end
 end
 
-local ORDER = { "base", "schema", "data", "query", "ops", "card", "ctxs", "chat", "log", "iface" }
+local ORDER = { "base", "schema", "data", "query", "ops", "card", "ctxs", "chat", "input", "log", "iface" }
 local function cycle(delta)
   if not (S and in_tab()) then return end
   local list = {}
@@ -1167,7 +1220,8 @@ local function cycle(delta)
   if #list == 0 then return end
   local i = 1
   for n, k in ipairs(list) do if S.wins[k] == api.nvim_get_current_win() then i = n end end
-  M.focus(list[(i - 1 + delta) % #list + 1])
+  local k = list[(i - 1 + delta) % #list + 1]
+  M.focus(k == "chat" and "console" or k)
 end
 
 function M.show()
@@ -1686,30 +1740,182 @@ local function ops_act(how)
   M.focus("chat")
 end
 
---- XPFI's buffer for context n (0: before the first context): a prompt buffer; its console comes from the backend
+-- ---------------------------------------------------------------- INPUT: a normal buffer you write in, under XPFI
+-- Several lines as in any buffer: <C-j> (or <CR> in normal mode's o / O …) a new line, <CR> in insert mode sends them
+-- all to the context XPFI shows. <Up> / <Down> move a screen row; only from the first row of the first line / the
+-- last row of the last line to the previous / next entry of the history (the previous one comes with the cursor on
+-- its last line, the next one on its first; after the newest: what was being typed). It grows with its text, up to
+-- g:xpfi_input_max rows (8).
+-- The history: g:xpfi_history_file (default stdpath("data")/xpfi_history; mksk's format), shared by every console;
+-- never a hidden answer, a ===ty line or a pocket one.
+local HIST_MAX = 1000
+
+local function hist_file() return vim.g.xpfi_history_file or (fn.stdpath("data") .. "/xpfi_history") end
+
+local function hist_load()
+  local hist, cur = {}, nil
+  local f = io.open(hist_file(), "r")
+  if not f then return hist end
+  for line in f:lines() do
+    if line:sub(1, 1) == "+" then
+      cur = cur and (cur .. "\n" .. line:sub(2)) or line:sub(2)
+    elseif cur then
+      hist[#hist + 1], cur = cur, nil
+    end
+  end
+  if cur then hist[#hist + 1] = cur end
+  f:close()
+  while #hist > HIST_MAX do table.remove(hist, 1) end
+  return hist
+end
+
+local function hist() S.hist = S.hist or hist_load(); return S.hist end
+
+local function hist_add(text)
+  local h = hist()
+  local p = S.state and nn(S.state.pending) and S.state.pending or nil
+  if text == "" or h[#h] == text or (p and p.kind == "secret") or text:match("^===ty") or text:match("^===pk") then
+    return
+  end
+  h[#h + 1] = text
+  if #h > HIST_MAX then table.remove(h, 1) end
+  local f = io.open(hist_file(), "a")
+  if not f then return end
+  f:write("\n# " .. os.date("!%Y-%m-%dT%H:%M:%SZ") .. "\n")
+  for line in (text .. "\n"):gmatch("(.-)\n") do f:write("+" .. line .. "\n") end
+  f:close()
+end
+
+local function input_buf() return S and S.bufs.input end
+
+local function input_text()
+  local b = input_buf()
+  if not valid_buf(b) then return "" end
+  return table.concat(api.nvim_buf_get_lines(b, 0, -1, false), "\n")
+end
+
+input_rows = function() -- the rows its text takes in INPUT's window (1 … g:xpfi_input_max)
+  local w = S and S.wins.input
+  local rows = 1
+  if valid_win(w) then
+    local ok, r = pcall(api.nvim_win_text_height, w, {})
+    if ok and r then rows = r.all end
+  end
+  return math.max(1, math.min(rows, tonumber(vim.g.xpfi_input_max) or 8))
+end
+
+local function input_fit() -- resized only when its text wants another height (never a loop on a small screen)
+  local w = S and S.wins.input
+  if not valid_win(w) then return end
+  local want = input_rows() + 1 -- + its header
+  if want ~= S.input_want then
+    S.input_want = want
+    sizes()
+  end
+end
+
+local function input_set(text, at_end) -- a history entry: the cursor on its last line (<Up>) or its first (<Down>)
+  local b = input_buf()
+  if not valid_buf(b) then return end
+  local lines = vim.split(text or "", "\n", { plain = true })
+  api.nvim_buf_set_lines(b, 0, -1, false, lines)
+  local row = at_end and #lines or 1
+  local w = S.wins.input
+  if valid_win(w) then pcall(api.nvim_win_set_cursor, w, { row, #lines[row] }) end
+  input_fit()
+end
+
+local function input_send()
+  local text = vim.trim(input_text())
+  local p = S.state and nn(S.state.pending) and S.state.pending or nil
+  if text == "" then
+    if p and p.kind == "secret" then secret_input() end
+    return
+  end
+  S.hidx, S.hdraft = nil, nil
+  api.nvim_buf_set_lines(input_buf(), 0, -1, false, { "" })
+  input_fit()
+  hist_add(text)
+  submit(text, shown())
+end
+
+local function at_edge(dir) -- the cursor on INPUT's first screen row (dir < 0) / its last one (dir > 0)
+  local w = api.nvim_get_current_win()
+  local b = api.nvim_win_get_buf(w)
+  local row, col = unpack(api.nvim_win_get_cursor(w))
+  if (dir < 0 and row > 1) or (dir > 0 and row < api.nvim_buf_line_count(b)) then return false end
+  local line = api.nvim_buf_get_lines(b, row - 1, row, false)[1] or ""
+  if #line == 0 then return true end
+  local here = fn.screenpos(w, row, math.max(1, math.min(#line, col + 1))).row
+  if here == 0 then return true end
+  local edge = fn.screenpos(w, row, dir < 0 and 1 or #line).row
+  return edge ~= 0 and here == edge
+end
+
+local function input_up()
+  if not at_edge(-1) then return vim.cmd("normal! gk") end
+  local h = hist()
+  if #h == 0 then return end
+  if not S.hidx then S.hidx, S.hdraft = #h + 1, input_text() end
+  if S.hidx <= 1 then return end
+  S.hidx = S.hidx - 1
+  input_set(h[S.hidx], true)
+end
+
+local function input_down()
+  if not at_edge(1) then return vim.cmd("normal! gj") end
+  if not S.hidx then return end
+  local h = hist()
+  S.hidx = S.hidx + 1
+  if S.hidx > #h then
+    local draft = S.hdraft or ""
+    S.hidx, S.hdraft = nil, nil
+    return input_set(draft, false)
+  end
+  input_set(h[S.hidx], false)
+end
+
+local function input_keys(b)
+  local o = { buffer = b, silent = true, nowait = true }
+  vim.keymap.set({ "n", "i" }, "<CR>", input_send, o)
+  vim.keymap.set("i", "<C-j>", "<CR>", { buffer = b, silent = true }) -- not remapped: a new line
+  vim.keymap.set({ "n", "i" }, "<Up>", input_up, o)
+  vim.keymap.set({ "n", "i" }, "<Down>", input_down, o)
+  vim.keymap.set({ "n", "i" }, "<C-c>", interrupt, o)
+  vim.keymap.set("n", "<Tab>", function() cycle(1) end, o)
+  vim.keymap.set("n", "<S-Tab>", function() cycle(-1) end, o)
+  vim.keymap.set("n", "q", function() M.back() end, o)
+  vim.keymap.set("n", "gb", function() M.base() end, o)
+  local queued = false -- it grows / shrinks with its text: on every change, once per round of the event loop
+  api.nvim_buf_attach(b, false, { on_lines = function()
+    if not queued then
+      queued = true
+      vim.schedule(function() queued = false; if S then input_fit() end end)
+    end
+  end })
+  api.nvim_create_autocmd("InsertEnter", { buffer = b, callback = function() -- a secret asked: hidden, never typed here
+    if S and S.state and nn(S.state.pending) and S.state.pending.kind == "secret" then
+      vim.schedule(function() vim.cmd("stopinsert") end)
+      secret_input()
+    end
+  end })
+  api.nvim_create_autocmd("WinResized", { group = api.nvim_create_augroup("xpfi_input", { clear = true }),
+    callback = function() if S then input_fit() end end })
+end
+
+--- XPFI's buffer for context n (0: before the first context): a read-only log from the backend (you type in INPUT)
 chat_buf = function(n)
   n = n or 0
   local b = S.chats[n]
   if valid_buf(b) then return b end
   b = api.nvim_create_buf(false, true)
-  vim.bo[b].buftype = "prompt"
   vim.bo[b].bufhidden = "hide"
-  vim.bo[b].filetype = "xpfichat"
+  -- markdown (user, 2026-12-10), in base and context consoles; but snake_case is no error here (file and tool names):
+  -- markdownError cleared in these buffers only, each time their syntax loads
+  api.nvim_create_autocmd("Syntax", { buffer = b, callback = function() vim.cmd("silent! syntax clear markdownError") end })
+  vim.bo[b].filetype = "markdown"
   pcall(api.nvim_buf_set_name, b, n == 0 and "xpfi://console/base" or ("xpfi://console/c" .. n))
-  fn.prompt_setprompt(b, prompt_of(n))
-  fn.prompt_setcallback(b, function(text)
-    vim.schedule(function() -- the typed line leaves the buffer: the backend echoes it
-      local last = api.nvim_buf_line_count(b)
-      for i = last - 1, math.max(1, last - 40), -1 do
-        if api.nvim_buf_get_lines(b, i - 1, i, false)[1] == prompt_of(n) .. text then
-          api.nvim_buf_set_lines(b, i - 1, i, false, {})
-          break
-        end
-      end
-    end)
-    submit(text, n)
-  end)
-  fn.prompt_setinterrupt(b, interrupt)
+  vim.bo[b].modifiable = false -- a log: you type in INPUT
   nav_keys(b)
   vim.keymap.set("n", "gH", function() -- the whole console, not only its last --console-lines
     if not S.job then return end
@@ -1865,6 +2071,13 @@ local function create_buffers()
   vim.keymap.set("n", "<Tab>", function() cycle(1) end, qo)
   vim.keymap.set("n", "<S-Tab>", function() cycle(-1) end, qo)
   bufs.query = qb
+  local ib = api.nvim_create_buf(false, true) -- INPUT: a normal buffer you write in, under XPFI
+  vim.bo[ib].bufhidden = "hide"
+  vim.bo[ib].filetype = "xpfiinput"
+  pcall(api.nvim_buf_set_name, ib, "xpfi://input")
+  vim.b[ib].copilot_enabled = false -- its ghost text would take <Tab> and the arrows here
+  input_keys(ib)
+  bufs.input = ib
   return bufs
 end
 
@@ -1962,7 +2175,14 @@ cmd("XpfiNew", function(o)
   if not ensure_started() then return end
   if o.args ~= "" then return submit((o.args:match("^====") and "" or "==== ") .. o.args, 0) end
   M.base()
-  api.nvim_feedkeys("==== ", "n", false) -- the base prompt, ready for the journey's goal
+  local b, w = S.bufs.input, S.wins.input -- INPUT at base, ==== in front of what it holds, ready for the goal
+  if valid_buf(b) and valid_win(w) and api.nvim_get_current_win() == w then
+    local lines = api.nvim_buf_get_lines(b, 0, -1, false)
+    if not lines[1]:match("^====") then lines[1] = "==== " .. lines[1] end
+    api.nvim_buf_set_lines(b, 0, -1, false, lines)
+    pcall(api.nvim_win_set_cursor, w, { 1, #lines[1] })
+    vim.cmd("startinsert!")
+  end
 end, { nargs = "*", desc = "A new journey: with text, launched at base (==== <text>); without, ==== typed at base" })
 cmd("XpfiContinue", function(o) M.ask(vim.trim("===c " .. o.args)) end, { nargs = "*", desc = "Continue the context (===c)" })
 cmd("XpfiStop", function() submit("===x") end, { desc = "Stop after this turn (===x)" })

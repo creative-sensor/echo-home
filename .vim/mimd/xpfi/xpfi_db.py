@@ -37,6 +37,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlparse
+from xpfi_graph import replace as safe_replace   # rides out Windows file locks
 
 ENGINES = ("postgres", "mongodb", "redis", "memgraph", "neo4j", "clickhouse", "sqlite", "duckdb")
 SCHEMES = {"postgres": "postgres", "postgresql": "postgres", "pg": "postgres", "mongodb": "mongodb",
@@ -357,7 +358,7 @@ class Sink:
         except OSError:
             pass
         if ok or self.stopped:
-            os.replace(self.part, self.path)
+            safe_replace(self.part, self.path)
         else:
             try:
                 os.remove(self.part)
