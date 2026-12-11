@@ -9,7 +9,6 @@
 - [datum/2026/WIP/CORTA-21.md](datum/2026/WIP/CORTA-21.md)   ```# vllm : library```
 - [datum/2026/WIP/VIM-51.md](datum/2026/WIP/VIM-51.md)   ```# vimpage_sgtr: singletron upgrade```
 - [datum/2026/WIP/VIM-53.md](datum/2026/WIP/VIM-53.md)   ```# vimpage_kuka: kubernetes operator```
-- [datum/2026/WIP/VIM-55.md](datum/2026/WIP/VIM-55.md)   ```# vimpage_xpfi: ctxops```
 
 ### 2 ON HOLD
 
@@ -202,6 +201,7 @@
 - [datum/2026/DONE/VIM-50.md](datum/2026/DONE/VIM-50.md)   ```# vimpage_geoy: living creature```
 - [datum/2026/DONE/VIM-52.md](datum/2026/DONE/VIM-52.md)   ```# vimpage_dbxa: graph wanderer```
 - [datum/2026/DONE/VIM-54.md](datum/2026/DONE/VIM-54.md)   ```# vimpage_gcat: git operator```
+- [datum/2026/DONE/VIM-55.md](datum/2026/DONE/VIM-55.md)   ```# vimpage_xpfi: ctxops```
 - [datum/2026/DONE/VIM-57.md](datum/2026/DONE/VIM-57.md)   ```# xpfi: scheduler```
 
 ### 5 BACKLOG
