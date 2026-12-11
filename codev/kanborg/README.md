@@ -202,6 +202,7 @@
 - [datum/2026/DONE/VIM-50.md](datum/2026/DONE/VIM-50.md)   ```# vimpage_geoy: living creature```
 - [datum/2026/DONE/VIM-52.md](datum/2026/DONE/VIM-52.md)   ```# vimpage_dbxa: graph wanderer```
 - [datum/2026/DONE/VIM-54.md](datum/2026/DONE/VIM-54.md)   ```# vimpage_gcat: git operator```
+- [datum/2026/DONE/VIM-57.md](datum/2026/DONE/VIM-57.md)   ```# xpfi: scheduler```
 
 ### 5 BACKLOG
 
