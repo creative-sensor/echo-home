@@ -7,3 +7,5 @@ memphiu:
 neos:
   allow: yes
 #  excmd: "approved"
+xpfi:
+  allow: yes

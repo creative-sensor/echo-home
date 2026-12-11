@@ -119,6 +119,7 @@ try:
     import xpfi_lineage as lin  # noqa: E402
     import xpfi_ops as ops  # noqa: E402
     import xpfi_render as rd  # noqa: E402
+    import xpfi_sched as sch  # noqa: E402
     from xpfi_graph import clip, line1, utc_now, when  # noqa: E402
     from xpfi_llm import LLM, parse_json  # noqa: E402
 except Exception as _e:  # noqa: BLE001
@@ -157,7 +158,8 @@ SCHEMA_KIDS = 400        # children of one schema node shown at most
 UNSET = object()
 
 TUI_HELP = """In the tab: <Tab>/<S-Tab> next/previous pane · q back to your tab · i the input · <C-c> stop after this turn
-  INPUT     under XPFI's console, a normal buffer you write in (i from any pane; its chip: where it goes) · <CR>
+  INPUT     under XPFI's console, a normal buffer you write in, dark: BASE's olive at base, XPFI's blue in a
+            context (i from any pane; its chip: where it goes) · <CR>
             sends it all · <C-j> a new line · <Up>/<Down> a screen row; past its first / last row: the previous /
             next entry of the history (g:xpfi_history_file, default stdpath("data")/xpfi_history) · it grows with
             its text (g:xpfi_input_max rows, 8) · the console above it is a log; xpfi's answers stand out in it
@@ -166,6 +168,13 @@ TUI_HELP = """In the tab: <Tab>/<S-Tab> next/previous pane · q back to your tab
             a journey: ==== or y launches it · ==== <goal> launches one · in a context (↪ c3) a line steers it
             ====c1 <text> / ====c1.6 <text> (any console): a new journey born from c1 (c1.6: its step 6 is the
             emphasis; ====c1.6,c3: from several): the parent goes in as references, its conditions stay pinned
+            parents are READ-ONLY: a step that must change one (amend) changes its own copy (copy-on-write, ⎘);
+            ====c1.6w,c3: c1.6 writable, amend changes c1.6 itself for everyone (c1w: all of c1; ✎ in c1)
+            ====[c1,c4r,c8.5] <goal>: a SCHEDULER over c1, c4 (r: read-only) and step 5 of c8: it gives the LLM to
+            one of them at a time for a slice of its budget (⇄ dispatch); the LLM comes back to it when the slice
+            is spent, the component asks for more turns, is done, or you cancel it (===x in its console) · a line
+            at the scheduler pauses the component at once (preemption) and the scheduler answers you · elsewhere a
+            line still waits while the LLM is busy · ===x at the scheduler stops it all
             a command asks (⌨ Name? · [y/N] …): type the answer in INPUT · 🔒 a secret: i (hidden input) ·
             ===ty <text> / ===eof: into the stdin of the command running there, asked or not
             📜 a script for you (sudo, a long or messy command): run bash <path> in your terminal; xpfi sees its
@@ -589,7 +598,9 @@ class Shell:
     def emit_state(self):
         a, llm, mem = self.agent, self.llm, self.mem
         p = a.pending
+        dp = a.dispatch
         st = {"t": "state", "busy": bool(a.busy), "dbusy": bool(a.dbusy), "cyc": dict(a.cyc) or None,
+              "dispatch": {"s": dp.get("s"), "n": dp.get("n"), "ref": dp.get("ref")} if dp else None,
               "pending": {"kind": p["kind"], "text": p["text"], "c": p.get("c"), "deadline": p.get("deadline"),
                           "left": max(0, int(p["deadline"] - time.time())) if p.get("deadline") else None}
               if p and not p["event"].is_set() else None, "awaiting": self.awaiting, "auto_yes": bool(a.auto_yes), "think": bool(llm.think),
@@ -707,10 +718,37 @@ class Shell:
             tc = mem.card(c["tail"])
             d.add(("tail ", "XpfiLabel"), (f"c{c['tail']} ", "XpfiCtxN"), clip(tc.get("title"), 100),
                   row={"n": c["tail"]})
-        for p in c.get("parents") or []:     # ====c1.6 <text>: born from c1, its step 6 the emphasis
+        for x in c.get("components") or []:     # ====[c1,c4r,c8.5]: a scheduler over them
+            if mem.exists(int(x.get("n") or 0)):
+                xc = mem.card(int(x["n"]))
+                on = (self.agent.dispatch or {}).get("n") == int(x["n"]) and (self.agent.dispatch or {}).get("s") == c.get("n")
+                d.add(("schedules ", "XpfiLabel"), (x["ref"] + ("r" if x.get("ro") else "") + " ", "XpfiCtxN"),
+                      ("◎ read-only " if x.get("ro") else "", "XpfiDim"), ("⇄ at work " if on else "", "XpfiMove"),
+                      (f"{xc.get('status')} ", {"done": "XpfiOk", "working": "XpfiWarn", "paused": "XpfiWarn",
+                                                 "waiting": "XpfiAsk"}.get(str(xc.get("status")), "XpfiDim")),
+                      clip(xc.get("title"), 90), row={"n": int(x["n"])})
+        if c.get("pattern"):
+            d.add(("  ⇄ ", "XpfiMove"), (clip(c["pattern"], 170), "XpfiSay"))
+        for s2 in c.get("schedulers") or []:
+            if mem.exists(int(s2)):
+                at = c.get("dispatched_by") == s2
+                d.add(("scheduled by ", "XpfiLabel"), (f"c{s2} ", "XpfiCtxN"), ("⇄ at work for it " if at else "",
+                                                                                "XpfiMove"),
+                      clip(mem.card(int(s2)).get("title"), 100), row={"n": int(s2)})
+        for p in c.get("parents") or [] if not c.get("components") else []:   # ====c1.6 <text>: born from c1
             if mem.exists(int(p.get("n") or 0)):
                 d.add(("born from ", "XpfiLabel"), (lin.ref_name(p["n"], p.get("k")) + " ", "XpfiCtxN"),
+                      ("✎ writable " if p.get("w") else "", "XpfiWarn"),     # read-only: the default
                       clip(p.get("item") or p.get("title"), 100), row={"n": int(p["n"])})
+        for ref, cp in (c.get("cow") or {}).items():     # its copies of read-only parents (copy-on-write)
+            bits = ([f"result → {line1(cp.get('result'))}"] if cp.get("result") else []) \
+                + ([f"status → {cp.get('status')}"] if cp.get("status") else []) \
+                + [f"+ step {a_.get('text')}" for a_ in cp.get("add") or []] \
+                + [f"+ fact {f_.get('text')}" for f_ in cp.get("facts") or []]
+            d.add(("⎘ copy of ", "XpfiLabel"), (ref + " ", "XpfiCtxN"), (clip("; ".join(bits), 150), "XpfiSay"))
+        for am in (c.get("amended") or [])[-3:]:         # written in place by a context derived with ====c<n>w
+            d.add(("✎ amended by ", "XpfiLabel"), (f"{am.get('by')} ", "XpfiCtxN"), (f"{am.get('target')}: ", "XpfiDim"),
+                  (clip(am.get("what"), 140), "XpfiSay"), (f"  {when(am.get('ts'))[5:]}", "XpfiWhen"))
         for x in c.get("inherit") or []:
             d.add(("  ⤴ ", "XpfiMove"), (clip(x, 170), "XpfiSay"))
         inc = mem.incident(c["incident"]) if c.get("incident") else None
@@ -1235,7 +1273,7 @@ class Shell:
             open_ = self.folds.get(n, n in (cur, viewed))
             fold = ("▾ " if open_ else "▸ ") if subs else "  "
             d.add(("▶ " if n == cur else "  ", "XpfiCur"), (fold, "XpfiRule"), (f"c{n:<3} ", "XpfiCtxN"),
-                  ("⚑ " if c.get("event") else "", "XpfiWarn"),
+                  ("⚑ " if c.get("event") else "", "XpfiWarn"), ("⇄ " if c.get("components") else "", "XpfiMove"),
                   (clip(c.get("title"), 90), "XpfiName" if n == cur else None),
                   (f"  {when(c.get('updated') or c.get('created'))[5:]}", "XpfiWhen"),
                   row={"n": n, "chips": chips, "fold": bool(subs)})
@@ -1438,6 +1476,10 @@ class Shell:
         der = lin.parse_derive(head) if head.startswith("====c") else None
         if der is not None:
             return self.launch_derived(rest, der, 0 if at_base else here)
+        # ====[c1,c4r,c8.5] <goal>: a scheduler over those contexts (r: read-only), typed at base or in any console
+        sp = sch.parse(t) if t.startswith("====[") else None
+        if sp is not None:
+            return self.launch_scheduler(sp[0], sp[1], sp[2], 0 if at_base else here)
         # the base conversation: casual, at home: xpfi handles a line right here (at most --base-turns turns);
         # ==== <goal> launches a journey, ==== alone (or y) the one xpfi suggested
         if at_base and (head == "====" or (not head.startswith("===") and not t.startswith("!"))):
@@ -1467,6 +1509,10 @@ class Shell:
         if head == "===x":
             echo(here)
             self.awaiting = False
+            d = a.dispatch
+            if d and here == d.get("n") and a.interrupt("cancel"):
+                return self.say(f"✖ {d['ref']} stops (cancelled by you): its scheduler c{d['s']} takes over",
+                                "XpfiWarn", c=here)
             if a.busy or a.jobs:
                 a.stop()
                 return self.say("✖ stops after this turn", "XpfiWarn", c=here)
@@ -1611,11 +1657,15 @@ class Shell:
         estimate goes to the user for approval first)."""
         a, mem = self.agent, self.mem
         self.say(f"» {t}", "XpfiUser", c=n)
+        d = a.dispatch
+        if a.busy and d and d.get("s") == n and a.interrupt("paused", text):
+            return self.say(f"   ⇄ {d['ref']} pauses: c{n} takes the LLM back to answer you (preemption)", "XpfiMove",
+                            c=n)
         if a.busy and (a.cyc or {}).get("n") == n:
             a.steer.append(text)
             where = (a.cyc or {}).get("sid") or "the plan"
             return self.say(f"   ↪ xpfi reads it at the next turn ({where})", "XpfiDim", c=n)
-        run = (a.cyc or {}).get("n") if a.busy else None
+        run = self.at_work()
         self.view = None
         a.resume(n, text)
         if run:
@@ -1964,7 +2014,7 @@ class Shell:
 
     def launch_from_base(self, goal: str, sug: Optional[dict] = None):
         a = self.agent
-        run = (a.cyc or {}).get("n") if a.busy else None
+        run = self.at_work()
         self.say(f"⌂ base → a new journey: {clip(goal, 160)}" + (f" (queued: it starts when c{run} ends)" if run else ""),
                  "XpfiObj", c=0)
         a.journey.chat.log("user", "launch", goal)
@@ -1975,23 +2025,56 @@ class Shell:
     def launch_derived(self, text: str, refs: list, where: Optional[int]):
         """====c1.6 <text>: a new journey born from c1, its step 6 the emphasis; the parent goes in as references."""
         a, L = self.agent, self.agent.journey.lineage
-        names = ",".join(lin.ref_name(n, k) for n, k in refs)
+        names = ",".join(lin.ref_name(*lin.ref_nk(r)) for r in refs)     # c1.2w: writable (read-only by default)
         self.say(f"» ===={names} {text}".rstrip(), "XpfiUser", c=where)
         bad = L.check(refs)
         if bad:
             return self.say(f"✘ {bad}", "XpfiWarn", c=where)
         if not text:
-            return self.say(f"⤴ ===={names} <what to do from it>: a new journey born from {names}", "XpfiDim", c=where)
+            return self.say(f"⤴ ===={names} <what to do from it>: a new journey born from {names} (read-only; "
+                            "c1.2w: writable — a read-only parent is amended copy-on-write)", "XpfiDim", c=where)
         parents = L.describe(refs)
-        run = (a.cyc or {}).get("n") if a.busy else None
+        run = self.at_work()
         self.say(f"⤴ {names} → a new journey: {clip(text, 160)}" + (f" (queued: it starts when c{run} ends)" if run
                                                                      else ""), "XpfiObj", c=where)
         if where == 0:
             a.journey.chat.log("user", "launch", f"===={names} {text}")
         self.on_cop({"ts": utc_now(), "kind": "launch", "title": f"⤴ a journey born from {names}: {clip(text, 160)}",
-                     "text": "; ".join(f"{lin.ref_name(p['n'], p['k'])} \"{p['item'] or p['title']}\"" for p in parents)})
+                     "text": "; ".join(f"{lin.ref_name(p['n'], p['k'], p.get('w'))} \"{p['item'] or p['title']}\""
+                                       for p in parents)})
         self.view = None
         a.new_context(text, None, parents)
+
+    def at_work(self) -> Optional[int]:
+        """The context whose job holds the LLM (a scheduler while one of its components works): queued work waits
+        for it to end."""
+        a = self.agent
+        if not a.busy:
+            return None
+        d = a.dispatch
+        return d.get("s") if d else (a.cyc or {}).get("n")
+
+    def launch_scheduler(self, comps: list, text: str, err: str, where: Optional[int]):
+        """====[c1,c4r,c8.5] <goal>: a scheduler over those contexts (r: read-only; c8.5: step 5 of c8)."""
+        a = self.agent
+        nm = sch.names(comps)
+        self.say(f"» ====[{nm}] {text}".rstrip(), "XpfiUser", c=where)
+        bad = err or a.journey.sched.check(comps)
+        if bad:
+            return self.say(f"✘ {bad}", "XpfiWarn", c=where)
+        if not text:
+            return self.say(f"⇄ ====[{nm}] <goal>: a scheduler that works through {nm} toward the goal (r: read-only)",
+                            "XpfiDim", c=where)
+        parents = a.journey.lineage.describe([(x["n"], x.get("k"), not x.get("ro")) for x in comps])
+        run = self.at_work()
+        self.say(f"⇄ [{nm}] → a scheduler: {clip(text, 160)}" + (f" (queued: it starts when c{run} ends)" if run
+                                                                    else ""), "XpfiObj", c=where)
+        if where == 0:
+            a.journey.chat.log("user", "launch", f"====[{nm}] {text}")
+        self.on_cop({"ts": utc_now(), "kind": "launch", "title": f"⇄ a scheduler over {nm}: {clip(text, 160)}",
+                     "text": "; ".join(f"{x['ref']}{' (read-only)' if x.get('ro') else ''}" for x in comps)})
+        self.view = None
+        a.new_context(text, None, parents, comps)
 
     # ----- the base chat, the COP
     def base_state(self) -> dict:
@@ -2739,7 +2822,7 @@ def build_parser():
                    help="a shell command of this many chars becomes a script you run (1500)")
     j.add_argument("--lineage-chars", type=int, default=4000,
                    help="====c1.6 <text>: the parent's digest at perceive, in chars at most (4000)")
-    j.add_argument("--approve-timeout", type=float, default=60, help="seconds the user has to approve a plan's budget "
+    j.add_argument("--approve-timeout", type=float, default=86400, help="seconds the user has to approve a plan's budget "
                    "(or a request for more turns) (60); no answer: the plan waits, the extra turns are refused")
     j.add_argument("--budget", type=int, default=36, help="the most turns one request for more turns may add (36); a "
                    "journey's budget is the plan's estimate the user approves")

@@ -119,6 +119,47 @@ class LLM:
         return max(6000, min(limit, int((self.n_ctx - self.cap() - 300) * 2.8)))
 
     # ----- a call
+    def post(self, body: dict, stop: Callable[[], bool]):
+        """The request, its headers awaited in a helper thread: a server may hold them until it has read the whole
+        prompt (llama.cpp does, to answer an error with its code), and a stop must not wait for that. Stopped: the
+        request is left behind and its response closed when it comes."""
+        box: dict = {}
+        lk = threading.Lock()
+
+        def go():
+            try:
+                r = requests.post(self.base + "/v1/chat/completions", json=body, stream=True, timeout=(5, self.timeout))
+            except Exception as e:  # noqa: BLE001
+                with lk:
+                    box["e"] = e
+                return
+            with lk:
+                box["r"] = r
+                left = box.get("left")
+            if left:
+                r.close()
+
+        th = threading.Thread(target=go, daemon=True, name="xpfi-llm-post")
+        th.start()
+        while True:
+            th.join(0.2)
+            if not th.is_alive():
+                break
+            if stop():
+                with lk:
+                    box["left"] = True
+                    r = box.get("r")
+                if r is not None:
+                    r.close()
+                raise Cancelled()
+        e = box.get("e")
+        if isinstance(e, requests.RequestException):
+            self.up = False
+            raise LLMDown(f"{self.host}:{self.port}: {e}")
+        if e is not None:
+            raise e
+        return box["r"]
+
     def chat(self, messages: List[dict], stop: Callable[[], bool] = lambda: False,
              on_delta: Optional[Callable[[str, str], None]] = None, temperature: float = 0.2,
              think: Optional[bool] = None, max_tokens: Optional[int] = None) -> str:
@@ -129,12 +170,7 @@ class LLM:
                 "max_tokens": max_tokens or (self.max_tokens + (self.think_room() if think else 0)),
                 "chat_template_kwargs": {"enable_thinking": bool(think)}}
         t0 = time.time()
-        try:
-            resp = requests.post(self.base + "/v1/chat/completions", json=body, stream=True,
-                                 timeout=(5, self.timeout))
-        except requests.RequestException as e:
-            self.up = False
-            raise LLMDown(f"{self.host}:{self.port}: {e}")
+        resp = self.post(body, stop)
         if resp.status_code >= 400:
             text = resp.text[:300]
             resp.close()

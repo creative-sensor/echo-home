@@ -222,6 +222,12 @@ local function set_hl()
   d("XpfiCopNormal", light and { bg = "#30351c", fg = "#e2e6c4", ctermbg = 236, ctermfg = 187 }
     or { bg = "#181b0d", fg = "#d8dcb8", ctermbg = 233, ctermfg = 187 })
   d("XpfiCopCursor", light and { bg = "#424a27", ctermbg = 238 } or { bg = "#282d15", ctermbg = 235 })
+  -- INPUT (PROMPT!A): a dark background in the colours of where it sends (user, 2026-12-11): at base BASE's olive
+  -- (COP's shade), in a context XPFI's blue; its text light on it, in both modes
+  d("XpfiInputBase", light and { bg = "#30351c", fg = "#e2e6c4", ctermbg = 236, ctermfg = 187 }
+    or { bg = "#181b0d", fg = "#d8dcb8", ctermbg = 233, ctermfg = 187 })
+  d("XpfiInputMain", light and { bg = "#1d3044", fg = "#dde9f3", ctermbg = 236, ctermfg = 189 }
+    or { bg = "#111c29", fg = "#d3e3f5", ctermbg = 233, ctermfg = 189 })
   local function cop(name, col, cterm, style) t("XpfiCop" .. name, col, cterm, style) end
   cop("Head", "#dbe486", 186, "bold")
   cop("Sec", "#b8c46a", 143, "bold")
@@ -311,6 +317,15 @@ local function shown()
   return S.sview or current() or 0
 end
 local function chat_color() return shown() == 0 and "Base" or COLOR.chat end -- XPFI at base: BASE's colours
+
+--- INPUT: its header and its dark background, both in the colours of where it sends (BASE's or XPFI's); the
+--- header's tail stretches in PROMPT!A's badge colour (user, 2026-12-11)
+local function input_hl(w)
+  local color = chat_color()
+  local g = color == "Base" and "XpfiInputBase" or "XpfiInputMain"
+  vim.wo[w].winhighlight = ("WinBar:Xpfi%sBadge,WinBarNC:Xpfi%sBadge,"):gsub("%%s", color)
+    .. ("Normal:%s,NormalNC:%s,EndOfBuffer:%s,NonText:%s"):gsub("%%s", g)
+end
 
 -- ---------------------------------------------------------------- the LLM and IFACE panes
 local function scroll_to_end(buf)
@@ -612,6 +627,9 @@ local function main_chips()
     work = "● c" .. tostring(cy.n) .. " · " .. ((cy.level == "pick") and ("pick " .. tostring(cy.turn)) or tostring(cy.act or "…"))
       .. (nn(cy.budget) and (" · " .. tostring(cy.budget) .. " turns") or "")
   end
+  if work and nn(st.dispatch) then -- a scheduler's LLM at one of its components
+    work = "⇄ c" .. tostring(st.dispatch.s) .. " › " .. work
+  end
   if n ~= 0 and n ~= cur then
     mid = "◇ c" .. n .. " · " .. tostring(ctx_status(n) or "?") .. " · history"
     if nn(st.pending) then rest[#rest + 1] = "❓ c" .. tostring(st.pending.c or cur) .. " waits for you"
@@ -733,8 +751,8 @@ refresh_bars = function()
   if valid_win(w) then
     local n, color = shown(), chat_color() -- PROMPT!A, then the context it sends to (in its state's colours)
     vim.wo[w].winbar = "%#Xpfi" .. color .. "Badge# PROMPT!A %#" .. prompt_hl(n) .. "#" .. esc(prompt_chip(n))
-      .. "%#Xpfi" .. color .. "Bar#"
-    vim.wo[w].winhighlight = ("WinBar:Xpfi%sBar,WinBarNC:Xpfi%sBar"):gsub("%%s", color)
+      .. "%#Xpfi" .. color .. "Badge#"
+    input_hl(w)
   end
   w = S.wins.card
   if valid_win(w) then
@@ -1031,6 +1049,7 @@ local function layout()
   if valid_win(W.input) then
     pane_opts(W.input, true)
     vim.wo[W.input].linebreak, vim.wo[W.input].breakindent = true, true
+    input_hl(W.input)
   end
   if valid_buf(S.bufs.cop) and api.nvim_win_get_buf(W.data) == S.bufs.cop then cop_opts(W.data) else data_opts(W.data) end
   for _, key in ipairs({ "log", "iface" }) do

@@ -6,6 +6,12 @@
 " ====c1 <text> / ====c1.6 <text> (at base or in any console): a journey BORN FROM c1, c1.6 = the step that gives
 " birth to it (the emphasis; ====c1.6,c3: several parents). References, never a copy: a capped digest at perceive
 " ([LINEAGE], --lineage-chars 4000), the conditions it keeps pinned to every pick and step (CONTEXT: born from, ⤴),
+" Parents are READ-ONLY: a step's "amend" on one is copy-on-write (its own copy, ⎘; the parent unchanged);
+" ====c1.6w,c3 <text>: c1.6 writable (c1w: all of c1): amend changes it in place for everyone (✎, [AMENDED]).
+" ====[c1,c4r,c8.5] <goal>: a SCHEDULER (the LLM a CPU): its plan holds c1, c4 (r: read-only) and step 5 of c8 as
+" entries; it dispatches the LLM to one at a time for a slice of its budget (⇄; header ⇄ c9 › c1) and gets it back
+" when the slice is spent, the component asks for more turns, is done or is cancelled (===x in its console); a line
+" at the scheduler pauses the component at once (preemption) and the scheduler replies; other lines wait.
 " A COMMAND THAT ASKS (Name? · [y/N] · Password:): its output stalls on the question (--input-wait 2 s) and you
 " type the answer in INPUT (a secret: i opens a hidden input; never echoed or kept; ^D closes its input; no
 " answer in --input-timeout 300 s: its input closes). Commands run without a terminal, so a password prompt on the
@@ -161,13 +167,16 @@ map xpfiq : XpfiQuit<CR>
 "  In BASE, CONTEXT, CONTEXTS: n the base conversation · c resume · x stop · / recall · r redraw.
 "- xpfi's answers in the console (◆ c3: a journey's · ⌂ xpfi: the base chat's): their text as it was, on a
 "  background to the window's edge (XPFI's blue · BASE's olive).
-"- INPUT, under XPFI's console (a log, ft=markdown at base and in contexts): a normal buffer you write in, all of Vim's editing. Its chip
+"- INPUT, under XPFI's console (a log, ft=markdown at base and in contexts): a normal buffer you write in, all of Vim's editing, on a
+"  dark background in the colours of where it sends (BASE's olive at base, XPFI's blue in a context). Its chip
 "  (⌂ BASE / ↪ c3) says where it goes. <CR> sends it all (insert or normal mode) · <C-j> a new line · <Up>/<Down>
 "  a screen row, and only past its first / last row the previous / next entry of the history (shared by every
 "  console; never a hidden answer, ===ty or ===pk) · it grows with its text up to g:xpfi_input_max rows (8) ·
 "  i from any pane goes there · <Tab> passes through it · a secret asked: entering insert mode asks it hidden.
 "- Commands in XPFI: at base any line chats, ==== <goal> a new journey (==== / y: the one xpfi suggested),
-"  ====c1 <text> / ====c1.6 <text> a journey born from c1 (its step 6 the emphasis), ===ty <text> / ===eof
+"  ====c1 <text> / ====c1.6 <text> a journey born from c1 (its step 6 the emphasis; c1.6w: writable, else
+"  copy-on-write), ====[c1,c4r,c8.5] <goal>
+"  a scheduler over them (r: read-only), ===ty <text> / ===eof
 "  into the stdin of the command running there, ===x
 "  stops the base chat · ===re [class/instance | classify] resources · ===c [text] resume · ===x stop · ===gu give up ·
 "  ===d <k> delve into item k next · ===i <k> <text> words for item k · ===sub c3.2 a step's card · ===pk [name]

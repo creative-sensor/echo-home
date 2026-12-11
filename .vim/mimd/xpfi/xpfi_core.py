@@ -173,6 +173,18 @@ each step also gets the parent's lines nearest it ([FROM PARENT]). A step has FR
 parents, their parents …) with the "parent" action: the map, a search, or "open" a step or a context whole (full
 result, facts, evidence paths, every turn). Each read is kept whole as evidence of the step and attached whole only
 when it fits, else its path and a preview to peek through; its path leads, so it survives when old turns are cut.
+Parents are READ-ONLY by default. A step that must change the lineage uses "amend" (a step's result, status or a fact;
+a context's new step or fact): on a read-only parent (or any ancestor) it is COPY-ON-WRITE: the change goes to a copy in
+the new context's own card, which it and the contexts born from it see (⎘ in CONTEXT); the parent stays as it was.
+====c1.6w,c3 <text> makes c1.6 writable (c1w: all of c1): amend changes the parent itself, for everyone; the parent
+keeps the history, its console says ✎ and its next pick sees [AMENDED].
+====[c1,c4r,c8.5] <goal> opens a SCHEDULER: the LLM is a CPU and the scheduler its operating system. Its plan holds
+each component (c1, step 5 of c8; c4r: read-only, only read) as an entry next to its own steps; it defines the
+dispatching pattern, oversees the work and operates the components: it DISPATCHES the LLM to one at a time with a
+slice of its own approved budget (no approval of the component's), and the LLM comes back to it on an interrupt:
+the goal accomplished, the slice spent, the component asks for more turns (the scheduler grants them by dispatching
+it again), the user cancels it (===x in its console), or the user speaks to the scheduler: the component pauses at
+once (its LLM call cut) and the scheduler answers (reply). A line in any other context waits while the LLM is busy.
 A command that asks (Name? · [y/N] · Password:) gets your answer typed in INPUT (a secret: hidden, never kept;
 ===ty <text> / ===eof feed a running command unasked). What needs privilege (sudo …), a long command or messy quoting
 becomes a SCRIPT FOR YOU: c<n>/c<n>.<k>/files/<name>.sh, which logs itself; run `bash <path>` in your terminal and
@@ -1655,6 +1667,8 @@ class Agent:
         self.steer: collections.deque = collections.deque()
         self.cancel = threading.Event()
         self.giveup = threading.Event()     # ===gu: the user ends the sub-context at work (the journey goes on)
+        self.dispatch: Optional[dict] = None   # a scheduler's component at work: {"s", "n", "ref", "why", "steers"}
+        self.preempt = threading.Event()       # … interrupted (the user cancels it, or speaks to its scheduler)
         self.on_cop: Callable[[dict], None] = lambda e: None   # the COP pane's live report (set by the panes)
         self.job_now: Optional[tuple] = None                    # the job at work (CTX_Ops: before its context opens)
         self.busy = False
@@ -1682,8 +1696,39 @@ class Agent:
         self.out(text, col, c)
 
     def stopped(self) -> bool:
-        """Stop asked for the work of this thread: the base chat has its own stop (tl.cancel), a journey the agent's."""
-        return (getattr(self.tl, "cancel", None) or self.cancel).is_set()
+        """Stop asked for the work of this thread: the base chat has its own stop (tl.cancel), a journey the agent's;
+        a scheduler's component at work stops on an interrupt too (Agent.interrupt: its scheduler takes over)."""
+        tc = getattr(self.tl, "cancel", None)
+        if tc is not None:
+            return tc.is_set()
+        return self.cancel.is_set() or (self.dispatch is not None and self.preempt.is_set()   # the journey's
+                                        and threading.current_thread() is not self.dworker)   # (its LLM watcher too)
+
+    # ----- a scheduler's dispatch (xpfi_sched): the LLM at one of its components until an interrupt
+    def begin_dispatch(self, s: int, n: int, ref: str):
+        with self.lock:
+            self.preempt.clear()
+            self.dispatch = {"s": s, "n": n, "ref": ref, "why": "", "steers": []}
+
+    def end_dispatch(self) -> dict:
+        with self.lock:
+            d, self.dispatch = self.dispatch or {}, None
+            self.preempt.clear()
+            return d
+
+    def interrupt(self, why: str, steer: str = "") -> Optional[dict]:
+        """Interrupt the component at work: "paused" (the user speaks to its scheduler: steer is for the scheduler)
+        or "cancel" (the user cancels it). It stops at once (its LLM call too); its scheduler takes the LLM back."""
+        with self.lock:
+            d = self.dispatch
+            if not d:
+                return None
+            if not d.get("why") or why == "cancel":
+                d["why"] = why
+            if steer:
+                d["steers"].append(steer)
+            self.preempt.set()          # a question of the component waiting for the user: cut too (wait_user)
+            return dict(d)
 
     # ----- connections
     def adapter(self, name: str) -> db.Adapter:
@@ -1933,11 +1978,12 @@ class Agent:
             self.jobs.append(("pull", n))
             self.cv.notify_all()
 
-    def new_context(self, text: str, tail: Optional[int], parents: Optional[List[dict]] = None):
-        """A new journey (from base, or ====c1.6 <text>: born from c1, its step 6 the emphasis): queued behind the one
-        at work, never cutting it."""
+    def new_context(self, text: str, tail: Optional[int], parents: Optional[List[dict]] = None,
+                    comps: Optional[List[dict]] = None):
+        """A new journey (from base, or ====c1.6 <text>: born from c1, its step 6 the emphasis; ====[c1,c4r] <text>:
+        a scheduler over c1 and c4, read-only): queued behind the one at work, never cutting it."""
         with self.lock:
-            self.jobs.append(("new", text, tail, list(parents or [])))
+            self.jobs.append(("new", text, tail, list(parents or []), list(comps or [])))
             self.cv.notify_all()
 
     def resume(self, n: int, text: str):
@@ -2070,7 +2116,8 @@ class Agent:
             try:
                 if job[0] == "new":
                     tail = job[2]
-                    c = self.open_context(job[1], tail, parents=job[3] if len(job) > 3 else None)
+                    c = self.open_context(job[1], tail, parents=job[3] if len(job) > 3 else None,
+                                          comps=job[4] if len(job) > 4 else None)
                     if c:
                         self.run_request(c, job[1], "user")
                 elif job[0] == "event":
@@ -2160,7 +2207,7 @@ class Agent:
             self.cv.notify_all()
 
     def open_context(self, text: str, tail: Optional[int], origin: str = "user", event: Optional[dict] = None,
-                     parents: Optional[List[dict]] = None) -> Optional[int]:
+                     parents: Optional[List[dict]] = None, comps: Optional[List[dict]] = None) -> Optional[int]:
         mem = self.mem
         prev = tail if tail and mem.exists(tail) else None
         parents = [p for p in parents or [] if mem.exists(int(p.get("n") or 0))]
@@ -2180,7 +2227,15 @@ class Agent:
                 cc["event"] = event.get("id")
             if parents:
                 cc["parents"] = parents
+            if comps:                   # ====[c1,c4r,c8.5]: a scheduler; its components are its parents too
+                cc.update(kind="scheduler", components=[dict(x) for x in comps], pattern="")
         mem.update(n, first)
+        for x in comps or []:
+            if mem.exists(int(x["n"])):
+                mem.update(int(x["n"]), lambda cc: cc.__setitem__("schedulers", sorted(
+                    set(cc.get("schedulers") or []) | {n})), graph=False)
+                mem.graph.edge(mem.cg(n), "SCHEDULES", mem.cg(int(x["n"])), ts=utc_now(), ref=x["ref"],
+                               ro=bool(x.get("ro")))
         for p in parents:      # born from: the focus step (a sub-context node) or the whole parent
             pk = p.get("k")
             to = mem.sg(int(p["n"]), int(pk)) if pk and mem.graph.get(mem.sg(int(p["n"]), int(pk))) else mem.cg(int(p["n"]))
@@ -2207,9 +2262,14 @@ class Agent:
         self.say(f"» {clip(text, 2000)}", "user", n)
         if prev:
             self.say(f"   tail → c{prev} \"{clip(pc.get('title'), 60)}\"", "move", n)
-        for p in parents:
+        for p in parents if not comps else []:
             self.say(f"   ⤴ born from c{p['n']}" + (f".{p['k']} \"{clip(p.get('item'), 70)}\" of" if p.get("k") else "")
-                     + f" c{p['n']} \"{clip(p.get('title'), 60)}\"", "move", n)
+                     + f" c{p['n']} \"{clip(p.get('title'), 60)}\""
+                     + (" · ✎ writable" if p.get("w") else " · read-only (copy-on-write)"), "move", n)
+        for x in comps or []:
+            pc2 = mem.card(int(x["n"]))
+            self.say(f"   {'◎' if x.get('ro') else '⇄'} schedules {x['ref']}{' (read-only)' if x.get('ro') else ''} "
+                     f"\"{clip(pc2.get('title'), 70)}\" · {pc2.get('status')}", "move", n)
         if conn:
             self.say(f"   connection {self.conn_line(conn)}", "move", n)
         for ln in links[:5]:

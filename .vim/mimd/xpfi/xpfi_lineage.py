@@ -17,7 +17,17 @@ where they are and the new context carries REFERENCES, each capped so the small 
                            preview, then peek pages through it); the path leads the result, so it survives when older
                            turns are cut; perceive is told when its digest was cut, to plan a step that reads it.
 
-Graph: XpfiContext -DERIVED_FROM-> XpfiSub (the focus) or XpfiContext (the whole parent)."""
+WRITES: a parent is READ-ONLY by default; ====c1.2w,c4.3 <text> makes c1.2 writable (c1w: the whole of c1). A step
+changes the lineage with the "amend" action (a step's result, status or a fact; a context's new step or fact):
+  writable    the parent itself changes, for everyone (its card keeps the history: item "amended", card "amended";
+              its console says so; its next pick sees [AMENDED])
+  read-only   COPY-ON-WRITE (user, 2026-12-11): the change goes to a copy in the deriving context's own card ("cow",
+              keyed c1.2 / c1); it and the contexts born from it see the parent through that copy (the nearest copy
+              wins, as a forked process sees its own pages); the parent and everyone else see the original.
+
+Graph: XpfiContext -DERIVED_FROM-> XpfiSub (the focus) or XpfiContext (the whole parent); a step -AMENDS-> what it
+changed (mode write | cow)."""
+import copy
 import json
 import os
 import re
@@ -31,25 +41,33 @@ MAX_DEPTH = 8           # the lineage walked up to this many generations
 DECAY = 0.7             # a grandparent's lines weigh 0.7 of a parent's (search, the step's nearest lines)
 FOCUS_PRIO = {"step": 0.5, "fact": 0.55, "directive": 0.6, "evidence": 0.7}   # the focus step's lines, in that order
 
-DERIVE_RE = re.compile(r"^====(c\d+(?:\.\d+)?(?:,c\d+(?:\.\d+)?)*)$")
+DERIVE_RE = re.compile(r"^====(c\d+(?:\.\d+)?[rw]?(?:,c\d+(?:\.\d+)?[rw]?)*)$")
 MARK = {"done": "✔", "partial": "◐", "dead_end": "✘", "failed": "✘", "gave_up": "✘", "cut": "◐", "turns": "◐",
         "active": "▶", "todo": "○", "dropped": "·"}
 
 
-def parse_derive(head: str) -> Optional[List[Tuple[int, Optional[int]]]]:
-    """'====c1' → [(1, None)] · '====c1.6' → [(1, 6)] · '====c1.6,c3' → [(1, 6), (3, None)] · else None."""
+def parse_derive(head: str) -> Optional[List[Tuple[int, Optional[int], bool]]]:
+    """'====c1' → [(1, None, False)] · '====c1.6w' → [(1, 6, True)] (w: writable; read-only by default, r says so) ·
+    '====c1.6,c3' → [(1, 6, False), (3, None, False)] · else None."""
     m = DERIVE_RE.match(str(head or "").strip())
     if not m:
         return None
-    out = []
+    out: Dict[Tuple[int, Optional[int]], bool] = {}
     for ref in m.group(1).split(","):
-        n, _, k = ref[1:].partition(".")
-        out.append((int(n), int(k) if k else None))
-    return list(dict.fromkeys(out))
+        w = ref.endswith("w")
+        n, _, k = ref[1:].rstrip("rw").partition(".")
+        key = (int(n), int(k) if k else None)
+        out[key] = out.get(key, False) or w
+    return [(n, k, w) for (n, k), w in out.items()]
 
 
-def ref_name(n, k=None) -> str:
-    return f"c{n}.{k}" if k else f"c{n}"
+def ref_name(n, k=None, w=False) -> str:
+    return (f"c{n}.{k}" if k else f"c{n}") + ("w" if w else "")
+
+
+def ref_nk(r) -> Tuple[int, Optional[int], bool]:
+    """(n, k) or (n, k, w) → (n, k, w)."""
+    return int(r[0]), r[1], bool(r[2]) if len(r) > 2 else False
 
 
 def overlap(q: set, text: str) -> int:
@@ -65,7 +83,7 @@ class Lineage:
         """'' when every parent exists (and its step, when one is named), else what is wrong."""
         if len(refs) > MAX_PARENTS:
             return f"at most {MAX_PARENTS} parents"
-        for n, k in refs:
+        for n, k, _ in map(ref_nk, refs):
             if not self.mem.exists(n):
                 return f"no context c{n} (===l lists them)"
             if k and not any(int(x.get("k") or 0) == k for x in self.mem.card(n).get("plan") or []):
@@ -75,11 +93,68 @@ class Lineage:
 
     def describe(self, refs: List[Tuple[int, Optional[int]]]) -> List[dict]:
         out = []
-        for n, k in refs:
+        for n, k, w in map(ref_nk, refs):
             c = self.mem.card(n)
             it = next((x for x in c.get("plan") or [] if int(x.get("k") or 0) == k), {}) if k else {}
-            out.append({"n": n, "k": k, "title": clip(c.get("title"), 90), "item": clip(it.get("text"), 160)})
+            out.append({"n": n, "k": k, "title": clip(c.get("title"), 90), "item": clip(it.get("text"), 160),
+                        **({"w": True} if w else {})})
         return out
+
+    # ----- writes: in place (a writable parent) or copy-on-write (anything else of the lineage)
+    @staticmethod
+    def grants(p: dict, k: Optional[int]) -> bool:
+        """Does parent record p let its child write step k of it (k None: the context itself: its plan, its facts)?
+        c1w: all of c1 · c1.2w: step 2 only."""
+        return bool(p.get("w")) and (p.get("k") is None or (k is not None and int(k) == int(p["k"])))
+
+    def overlay(self, c: dict) -> Dict[str, dict]:
+        """The copy-on-write patches c sees: its own, then its ancestors' (nearest first; the nearest copy wins)."""
+        ov: Dict[str, dict] = {}
+        for x in [c] + [self.mem.card(int(p["n"])) for p in self.ancestors(c)]:
+            for ref, patch in (x.get("cow") or {}).items():
+                if ref not in ov:
+                    ov[ref] = dict(patch, owner=f"c{x.get('n')}")
+        return ov
+
+    def pcard(self, n: int, ov: Optional[Dict[str, dict]]) -> dict:
+        """Context n as the viewer sees it: the original, or a copy with the viewer's copy-on-write patches applied
+        (items: "cow" = whose copy, "was" = the original result/status, "cow_facts"; the card: "cow_facts")."""
+        c = self.mem.card(n)
+        if not ov or not any(r == f"c{n}" or r.startswith(f"c{n}.") for r in ov):
+            return c
+        c = copy.deepcopy(c)
+        plan = c.setdefault("plan", [])
+        p = ov.get(f"c{n}")
+        if p:
+            top = max([int(x.get("k") or 0) for x in plan] or [0])
+            for i, a in enumerate(p.get("add") or []):
+                plan.append({"k": top + i + 1, "text": a.get("text"), "status": "todo", "cow": p["owner"],
+                             "added": a.get("ts"), "by": a.get("by")})
+            c["cow_facts"] = [dict(f, owner=p["owner"]) for f in p.get("facts") or []]
+        for x in plan:
+            q = ov.get(f"c{n}.{x.get('k')}")
+            if not q:
+                continue
+            x["was"] = {"result": x.get("result"), "status": x.get("status")}
+            if q.get("result") is not None:
+                x["result"] = q["result"]
+            if q.get("status"):
+                x["status"] = q["status"]
+            x["cow"] = q["owner"]
+            x["cow_facts"] = [dict(f, owner=q["owner"]) for f in q.get("facts") or []]
+        return c
+
+    def cow_lines(self, c: dict, cap: int = 500) -> str:
+        """c's own copies, one line each (its picks and steps keep them in view)."""
+        rows = []
+        for ref, p in (c.get("cow") or {}).items():
+            bits = ([f"result → {clip(line1(p['result']), 120)}"] if p.get("result") else []) + \
+                ([f"status → {p['status']}"] if p.get("status") else []) + \
+                [f"+ step \"{clip(a.get('text'), 80)}\"" for a in p.get("add") or []] + \
+                [f"+ fact {clip(f.get('text'), 80)}" for f in p.get("facts") or []]
+            rows.append(f" ⎘ {ref}: " + "; ".join(bits))
+        out = "\n".join(rows)
+        return out if len(out) <= cap else out[:cap - 2] + " …"
 
     def parents(self, c: dict) -> List[dict]:
         return [p for p in (c.get("parents") or []) if self.mem.exists(int(p.get("n") or 0))]
@@ -109,10 +184,10 @@ class Lineage:
         return next((p for p in self.ancestors(c) if int(p["n"]) == int(n)), None)
 
     # ----- everything of a parent worth a reference: scored lines, never a file's content
-    def records(self, p: dict) -> List[dict]:
+    def records(self, p: dict, ov: Optional[Dict[str, dict]] = None) -> List[dict]:
         mem = self.mem
         n, k = int(p["n"]), p.get("k")
-        c = mem.card(n)
+        c = self.pcard(n, ov)
         recs: List[dict] = []
         decay = DECAY ** (int(p.get("depth") or 1) - 1)
 
@@ -132,8 +207,10 @@ class Lineage:
             focus = bool(k) and kk == k
             w = 3.0 if focus else 1.0
             st = x.get("status") or "todo"
-            add(sid, "step", f"{MARK.get(st, '·')} {x.get('text')}" + (f" → {x['result']}" if x.get("result") else ""),
-                w, focus)
+            add(sid, "step", f"{MARK.get(st, '·')} {x.get('text')}" + (f" → {x['result']}" if x.get("result") else "")
+                + (f" [copy of {x['cow']}]" if x.get("cow") else ""), w, focus)
+            for f in x.get("cow_facts") or []:
+                add(sid, "fact", f"(fact, copy of {f.get('owner')}) {f.get('text')}", w * 1.2, focus)
             if x.get("retro") and x.get("rate") is not None:
                 add(sid, "directive", f"({int(x['rate']):+d}) {x['retro']}", w * 0.9, focus)
             s = mem.sub(n, kk) if x.get("sub") else {}
@@ -144,13 +221,15 @@ class Lineage:
             for e in (s.get("evidence") or [])[-8:]:
                 add(sid, "evidence", f"e{e.get('e')} {e.get('action')}: {e.get('path')} ({e.get('lines')} lines)"
                                      + (f" {e['what']}" if e.get("what") else ""), w * 0.7, focus)
+        for f in c.get("cow_facts") or []:
+            add(f"c{n}", "fact", f"(fact, copy of {f.get('owner')}) {f.get('text')}", 1.2)
         return recs
 
     def all_records(self, c: dict, deep: bool = True) -> List[dict]:
         """The parents' records, and (deep) their ancestors' (weighed down by generation)."""
-        out = []
+        out, ov = [], self.overlay(c)
         for p in (self.ancestors(c) if deep else [dict(q, depth=1) for q in self.parents(c)]):
-            out += self.records(p)
+            out += self.records(p, ov)
         return out
 
     # ----- perceive: the digest
@@ -163,6 +242,7 @@ class Lineage:
         # a line's length follows the budget: a tight one gives each focus line a share instead of one line taking all
         fcap, ocap = min(400, max(140, budget // 5)), min(220, max(110, budget // 8))
         order = 0
+        ov = self.overlay(c)
 
         def put(prio, line):
             nonlocal order
@@ -171,15 +251,16 @@ class Lineage:
 
         for i, p in enumerate(self.parents(c)):
             n, k = int(p["n"]), p.get("k")
-            pc = mem.card(n)
+            pc = self.pcard(n, ov)
             put(0, f"⤴ c{n} \"{clip(pc.get('title'), 80)}\"" + (f" · ★ the step that gives birth to this job: c{n}.{k} "
-                                                                 f"\"{clip(p.get('item'), 120)}\"" if k else " (the whole context)"))
+                                                                 f"\"{clip(p.get('item'), 120)}\"" if k else " (the whole context)")
+                + (" · ✎ writable" if p.get("w") else ""))     # read-only: the default, said once in the prompts
             if pc.get("situation"):
                 put(1, f"  situation: {clip(line1(pc['situation'], 900), fcap)}")
             gp = [ref_name(x["n"], x.get("k")) for x in pc.get("parents") or []]
             if gp:
                 put(0.8, f"  (c{n} itself was born from {', '.join(gp)}: the parent action reads that too)")
-            recs = self.records(p)
+            recs = self.records(p, ov)
             for r in recs:        # the focus step: its result first, then facts, retro, evidence
                 if r["focus"]:
                     put(FOCUS_PRIO.get(r["kind"], 0.7), f"  ★ {r['sid']} {r['kind']}: {clip(r['text'], fcap)}")
@@ -213,20 +294,24 @@ class Lineage:
         ps = self.parents(c)
         if not ps:
             return ""
-        where = "; ".join(f"c{p['n']}.{p['k']} \"{clip(p.get('item'), 80)}\" of c{p['n']} \"{clip(p.get('title'), 60)}\""
-                          if p.get("k") else f"c{p['n']} \"{clip(p.get('title'), 70)}\"" for p in ps)
+        where = "; ".join((f"c{p['n']}.{p['k']} \"{clip(p.get('item'), 80)}\" of c{p['n']} \"{clip(p.get('title'), 60)}\""
+                           if p.get("k") else f"c{p['n']} \"{clip(p.get('title'), 70)}\"")
+                          + (" (✎ writable)" if p.get("w") else "") for p in ps)
         lines = [f"[LINEAGE] born from {where}"]
         inh = [x for x in c.get("inherit") or [] if str(x).strip()]
         if inh:
             lines.append("keep what it established:")
             lines += [f" - {clip(x, 170)}" for x in inh[:5]]
         else:        # perceive gave no conditions: the focus step's result stands in
+            ov = self.overlay(c)
             for p in ps:
                 if p.get("k"):
-                    it = next((x for x in self.mem.card(int(p["n"])).get("plan") or []
+                    it = next((x for x in self.pcard(int(p["n"]), ov).get("plan") or []
                                if int(x.get("k") or 0) == p["k"]), {})
                     if it.get("result"):
                         lines.append(f" - c{p['n']}.{p['k']} found: {clip(line1(it['result']), 300)}")
+        if c.get("cow"):     # its own copies of read-only parents (copy-on-write)
+            lines.append("your copy-on-write changes (the originals stay as they were):\n" + self.cow_lines(c, 400))
         out = "\n".join(lines)
         return out if len(out) <= cap else out[:cap - 2] + " …"
 
@@ -267,21 +352,24 @@ class Lineage:
     def map(self, c: dict) -> str:
         """Every context of the lineage, each step one line (status, result), what can be opened."""
         mem = self.mem
+        ov = self.overlay(c)
         out = [f"the lineage of c{c.get('n')} (nearest first; \"open\":\"c<n>.<k>\" or \"c<n>\" gives one whole, "
-               "\"query\" searches all):"]
+               "\"query\" searches all; amend changes a ✎ writable parent, anything else copy-on-write):"]
         for p in self.ancestors(c):
             n = int(p["n"])
-            pc = mem.card(n)
+            pc = self.pcard(n, ov)
             gp = ", ".join(ref_name(q["n"], q.get("k")) for q in self.parents(pc))
+            wr = (f" · ✎ writable{' (step ' + str(p['k']) + ' only)' if p.get('k') else ''}" if p.get("w") and
+                  p["depth"] == 1 else " · read-only")
             out.append(f"c{n} \"{clip(pc.get('title'), 90)}\" · generation {p['depth']} · {pc.get('status') or '?'}"
-                       + (f" · ★ c{n}.{p['k']}" if p.get("k") else "") + (f" · born from {gp}" if gp else ""))
+                       + (f" · ★ c{n}.{p['k']}" if p.get("k") else "") + (f" · born from {gp}" if gp else "") + wr)
             for x in pc.get("plan") or []:
                 kk = int(x.get("k") or 0)
                 s = mem.sub(n, kk) if x.get("sub") else {}
                 ev = len(s.get("evidence") or [])
                 out.append(f"  {'★' if p.get('k') == kk else ' '} c{n}.{kk} {MARK.get(x.get('status') or 'todo', '·')} "
                            f"{clip(x.get('text'), 100)}" + (f" → {clip(line1(x['result']), 160)}" if x.get("result") else "")
-                           + (f" · {ev} evidence" if ev else ""))
+                           + (f" · {ev} evidence" if ev else "") + (f" [copy of {x['cow']}]" if x.get("cow") else ""))
         return "\n".join(out)
 
     def open(self, c: dict, ref: str) -> Tuple[str, str]:
@@ -294,7 +382,7 @@ class Lineage:
         if not self.in_lineage(c, n):
             names = ", ".join(f"c{p['n']}" for p in self.ancestors(c)) or "none"
             return (f"Error: c{n} is not in the lineage of c{c.get('n')} ({names}); recall finds other journeys"), ""
-        pc = mem.card(n)
+        pc = self.pcard(n, self.overlay(c))
         if k is None:
             return self.open_context(n, pc), f"c{n} whole"
         it = next((x for x in pc.get("plan") or [] if int(x.get("k") or 0) == k), None)
@@ -322,6 +410,10 @@ class Lineage:
         for x in pc.get("plan") or []:
             out.append(f" {MARK.get(x.get('status') or 'todo', '·')} c{n}.{x['k']} {x.get('text')} (est {x.get('est')})"
                        + (f"\n     → {x['result']}" if x.get("result") else "")
+                       + (f"\n     [copy of {x['cow']}; the original: {MARK.get(x['was'].get('status') or 'todo', '·')} "
+                          f"{clip(line1(x['was'].get('result')), 200) or '(no result)'}]" if x.get("was") else
+                          f"\n     [a step in {x['cow']}'s copy]" if x.get("cow") else "")
+                       + "".join(f"\n     fact (copy of {f.get('owner')}): {f.get('text')}" for f in x.get("cow_facts") or [])
                        + (f"\n     retro ({int(x['rate']):+d}): {x['retro']}" if x.get("retro") and
                           x.get("rate") is not None else ""))
         reqs = pc.get("requests") or []
@@ -336,19 +428,37 @@ class Lineage:
             out += [f" - {when(x.get('ts'))} {x.get('text')}" for x in st]
         if pc.get("next"):
             out.append(f"next: {pc['next']}")
+        for f in pc.get("cow_facts") or []:
+            out.append(f"fact (copy of {f.get('owner')}): {f.get('text')}")
+        for a in (pc.get("amended") or [])[-8:]:
+            out.append(f"✎ amended {when(a.get('ts'))} by {a.get('by')}: {a.get('target')} {a.get('what')}")
         return "\n".join(out)
 
     def open_step(self, n: int, k: int, pc: dict, it: dict) -> str:
         mem = self.mem
         s = mem.sub(n, k) if it.get("sub") else {}
+        cow = it.get("was") is not None
         out = [f"c{n}.{k} \"{it.get('text')}\" — step {k} of c{n} \"{pc.get('title')}\" · "
-               f"{s.get('status') or it.get('status') or 'todo'}"]
+               f"{(it.get('status') if cow else s.get('status') or it.get('status')) or 'todo'}"]
+        if it.get("cow") and cow:
+            out.append(f"[copy-on-write: {it['cow']}'s own copy of this step; the original c{n}.{k} is unchanged: "
+                       f"{(it.get('was') or {}).get('status') or 'todo'} → "
+                       f"{clip(line1((it.get('was') or {}).get('result')), 300) or '(no result)'}]")
+        elif it.get("cow"):
+            out.append(f"[a step in {it['cow']}'s copy only (copy-on-write): the original c{n} has no such step]")
+        for f in it.get("cow_facts") or []:
+            out.append(f"fact (copy of {f.get('owner')}): {f.get('text')}")
+        for a in (it.get("amended") or [])[-5:]:
+            out.append(f"✎ amended {when(a.get('ts'))} by {a.get('by')} (was: {a.get('status')} → "
+                       f"{clip(line1(a.get('result')), 200) or '(no result)'})")
         if not s:
+            if it.get("result"):
+                out.append(f"result:\n{it['result']}")
             out.append("(never worked: no sub-context yet)")
             return "\n".join(out)
         out.append(f"quota {s.get('quota')} · used {s.get('used')} · extended {s.get('extended') or 0} · "
                    f"started {when(s.get('started'))} · ended {when(s.get('ended'))}")
-        out.append(f"result:\n{s.get('result') or it.get('result') or '(none)'}")
+        out.append(f"result:\n{(it.get('result') if cow else s.get('result') or it.get('result')) or '(none)'}")
         r = s.get("retro") or {}
         if r.get("comment"):
             out.append(f"retro ({int(r.get('rate') or 0):+d}): {r['comment']}")

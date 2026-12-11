@@ -42,6 +42,7 @@ from xpfi_graph import clip, line1, sha8, utc_now, when
 from xpfi_llm import Cancelled, LLMDown, parse_json
 from xpfi_base import RES_CLASSIFY, URI_RE, BaseChat, Resources
 from xpfi_lineage import Lineage
+import xpfi_sched as sch
 
 try:
     import requests
@@ -117,7 +118,7 @@ RETRO = """You review one step of a journey that just ended ([STEP]) against the
 
 SUB_ACTIONS = ["shell", "peek", "write", "fetch", "note", "learn", "pocket", "doc", "save_doc", "tool", "make_tool",
                "recall", "trail", "remember", "resource", "save_resource", "db", "container", "status", "logs", "ask",
-               "extend", "give_up", "result", "parent", "script"]
+               "extend", "give_up", "result", "parent", "amend", "script"]
 DB_OPS = ("query", "schema", "explain", "stats", "bench", "change", "export", "profile", "backup", "restore",
           "provision", "incident", "history", "audit")
 PICK_ACTIONS = ["delve", "add", "revise", "drop", "ask", "extend", "done"]
@@ -130,7 +131,9 @@ SUB_ALIASES = {"run": "shell", "bash": "shell", "sh": "shell", "exec": "shell", 
                "write_doc": "save_doc", "new_doc": "save_doc", "use_tool": "tool", "run_tool": "tool",
                "new_tool": "make_tool", "create_tool": "make_tool", "search": "recall", "navigate": "recall",
                "past": "recall", "handoff": "script", "user_script": "script", "script_file": "script",
-               "lineage": "parent", "origin": "parent", "parents": "parent",
+               "lineage": "parent", "origin": "parent", "parents": "parent", "amend_parent": "amend",
+               "write_parent": "amend", "parent_write": "amend", "update_parent": "amend", "edit_parent": "amend",
+               "change_parent": "amend", "fix_parent": "amend", "correct": "amend",
                "from_parent": "parent", "save_trail": "trail", "question": "ask", "more_turns": "extend",
                "extend_quota": "extend", "giveup": "give_up", "abandon": "give_up", "stop": "give_up",
                "dead_end": "give_up", "done": "result", "finish": "result", "answer": "result", "final": "result",
@@ -172,7 +175,7 @@ NO_RE = re.compile(r"^\s*(n|no|nope|stop|cancel|reject)\s*[.!]?\s*$", re.I)
 ENDED = ("done", "partial", "dead_end", "failed", "gave_up", "turns", "cut", "dropped")
 REVISIT = ("partial", "dead_end", "failed", "gave_up", "turns", "cut")
 ITEM_ICON = {"todo": "○", "active": "▶", "done": "✔", "partial": "◐", "dead_end": "✘", "failed": "✘",
-             "gave_up": "⊘", "turns": "◐", "cut": "⏸", "dropped": "⊖"}
+             "gave_up": "⊘", "turns": "◐", "cut": "⏸", "dropped": "⊖", "ref": "◎"}
 EVENT_EXT = (".yaml", ".yml", ".json", ".txt", ".md", ".event")
 
 # ---------------------------------------------------------------- the shell: what only reads, what writes, what destroys
@@ -641,6 +644,7 @@ class Journey:
                                                  "text": r["uri"], "path": self.res.path_of(r)})
         self.chat = BaseChat(self)
         self.lineage = Lineage(agent.mem)
+        self.sched = sch.Scheduler(self)    # ====[c1,c4r,c8.5]: a scheduler's plan, its level, its dispatches
         self.lives: Dict[int, dict] = {}    # context n (0: base) → the command running there (its stdin: ===ty, ===eof)
 
     @property
@@ -810,7 +814,9 @@ class Journey:
         return None
 
     # ================================================================ a dispatch: perceive, then the journey
-    def run(self, n: int, text: str, origin: str = "user"):
+    def run(self, n: int, text: str, origin: str = "user", grant: Optional[int] = None):
+        """A request of context n: perceive (a fresh one), the plan approved, the walk, the end. grant: a scheduler
+        dispatched it with a slice of that many turns (xpfi_sched): no approval of its own."""
         a, mem, args = self.a, self.mem, self.args
         if not self.llm.ready():
             mem.update(n, lambda c: c.__setitem__("status", "paused"))
@@ -845,13 +851,17 @@ class Journey:
             else:
                 # the plan and its turn estimate go to the user first: no sub-context before an approval
                 quick = origin == "steer" and waited and bool(YES_RE.match(text or ""))
-                verdict = self.approve(n, k, resume=not fresh, quick=quick, words=text if origin == "steer" else "")
+                verdict = self.granted(n, k, grant) if grant else \
+                    self.approve(n, k, resume=not fresh, quick=quick, words=text if origin == "steer" else "")
                 if verdict == "approved":
                     end, out = self.walk(n, k, st)
                 else:
                     end, out = verdict, {}
         except Cancelled:
             end = "cancel"
+            d = a.dispatch
+            if d and d.get("n") == n and a.preempt.is_set() and not a.cancel.is_set():
+                end = d.get("why") or "paused"     # interrupted: the user cancels it, or speaks to its scheduler
         except LLMDown as e:
             end, out = "llm", {"text": str(e)}
         except Exception as e:  # noqa: BLE001 — the card ends cleanly; the trace keeps it
@@ -900,6 +910,12 @@ class Journey:
             lin = self.lineage.pack(c, text, int(getattr(self.args, "lineage_chars", 4000) or 4000))
             if lin:
                 parts.append(lin)
+        sched = c.get("kind") == "scheduler"
+        if sched:                       # ====[c1,c4r,c8.5]: its components, where each one stands
+            system += sch.PERCEIVE_SCHED
+            ct = self.sched.components_text(c)
+            if ct:
+                parts.append(ct)
         parts.append("[DISPATCH] " + ("an event of the system" if origin == "event" else "the user's words") +
                      "\n" + clip(text, 3000))
         user = "\n\n".join(parts)
@@ -914,8 +930,10 @@ class Journey:
         title = line1(obj.get("title") or obj.get("objective") or c.get("title") or text, 90)
         situation = clip(str(obj.get("situation") or "").strip(), 900)
         items = self.clean_items(obj.get("plan") or obj.get("steps") or [])
-        if not items:
+        if not items and not sched:
             items = [{"text": line1(text, 120), "est": self.default_quota()}]
+        comp_items = self.sched.items(c, obj) if sched else []      # a scheduler: its components first
+        pattern = clip(line1(obj.get("pattern") or obj.get("dispatching") or "", 600), 600) if sched else ""
         inherit = (obj.get("inherit") or obj.get("conditions") or []) if derived else []
         if isinstance(inherit, str):
             inherit = [x for x in re.split(r"\n|;\s", inherit) if x.strip()]
@@ -929,6 +947,12 @@ class Journey:
             if situation:
                 cc["situation"] = situation
             plan = cc.setdefault("plan", [])
+            if pattern:
+                cc["pattern"] = pattern
+            have_comp = {x.get("comp") for x in plan if x.get("comp")}
+            for x in comp_items:
+                if x["comp"] not in have_comp:
+                    plan.append(dict(x, k=len(plan) + 1, added=utc_now(), by="perceive"))
             have = {str(x.get("text")).strip().lower() for x in plan}
             for x in items:
                 if x["text"].strip().lower() in have:
@@ -944,9 +968,11 @@ class Journey:
                 self.say(f"   ⌂ {ln}", "reason", n)
         for x in inherit:
             self.say(f"   ⤴ keeps: {x}", "move", n)
+        if pattern:
+            self.say(f"   ⇄ pattern: {pattern}", "move", n)
         for h in hits[:3]:
             self.say(f"   ⤳ {clip(h['line'], 160)}", "dim", n)
-        mem.trace(n, {"k": "perceive", "title": title, "situation": situation, "items": items,
+        mem.trace(n, {"k": "perceive", "title": title, "situation": situation, "items": comp_items + items,
                       "nav": [h["gid"] for h in hits], **({"inherit": inherit, "lineage": self.lineage.born(c)}
                                                          if derived else {})})
         return True
@@ -959,7 +985,8 @@ class Journey:
         """The turns the todo steps need (their estimates; none left: a step's worth for the user's words), the LLM
         calls and the time that makes. Steps to visit again are xpfi's call within that budget."""
         todo = [x for x in c.get("plan") or [] if (x.get("status") or "todo") == "todo"]
-        rows = [(x, max(2, min(as_int(x.get("est"), self.default_quota()), self.qmax()))) for x in todo]
+        rows = [(x, max(2, min(as_int(x.get("est"), self.default_quota()),     # a scheduler's component: a slice
+                               self.qmax() * (2 if x.get("comp") else 1)))) for x in todo]
         turns = sum(t for _, t in rows)
         if not rows:                     # everything is done: a step's worth for what the user's words ask
             turns = self.default_quota()
@@ -986,6 +1013,16 @@ class Journey:
             self.say(f"   (every step is done: {est['turns']} turns for what your words ask)", "dim", n)
         self.say(f" ❓ approve the plan and its budget? y: go · y 20: go with 20 turns · n: no · or type what to "
                  f"change ({int(timeout)} s; then it waits for you here)", "ask", n)
+
+    def granted(self, n: int, k: int, turns: int) -> str:
+        """Dispatched by a scheduler: its slice is the approved budget (the user approved the scheduler's)."""
+        d = self.a.dispatch or {}
+        self.mem.update(n, lambda cc: (cc.update(status="working", approval={
+            "state": "granted", "by": f"c{d.get('s')}", "turns": turns, "ts": utc_now()}),
+            cc["budget"].update(turns=turns, slice=turns, sched=d.get("s"))))
+        self.mem.trace(n, {"k": "approval", "rk": k, "state": "granted", "turns": turns, "by": f"c{d.get('s')}"})
+        self.say(f" ⇄ c{n}: dispatched by its scheduler c{d.get('s')} · slice {turns} turns", "ok", n)
+        return "approved"
 
     def approve(self, n: int, k: int, resume: bool, quick: bool = False, words: str = "") -> str:
         """approved · rejected · timeout · cancel (the user stopped it)."""
@@ -1132,6 +1169,9 @@ class Journey:
     def walk(self, n: int, k: int, st: dict) -> Tuple[str, dict]:
         a, mem, args = self.a, self.mem, self.args
         picks = int(getattr(args, "picks", 16) or 16)
+        sched = mem.card(n).get("kind") == "scheduler"     # ====[…]: the scheduler level (xpfi_sched)
+        if sched:
+            picks *= 2                  # every dispatch is a pick
         last = ""
         bad = 0
         for p in range(1, picks + 1):
@@ -1140,13 +1180,17 @@ class Journey:
             c = mem.card(n)
             b = c.get("budget") or {}
             left = int(b.get("turns") or 0) - int(b.get("used") or 0)
+            under = bool(a.dispatch and a.dispatch.get("n") == n)   # a component its scheduler dispatched
+            if under and left < 2:
+                return "slice", {}      # its slice is spent: the scheduler pauses it (a timer interrupt)
             new_steers = self.drain_steers(n, None)
             a.cyc.update(level="pick", act="pick", turn=p, turns=picks, sub=None, sid="",
                          budget=f"{b.get('used')}/{b.get('turns')}")
             mem.update(n, lambda cc: cc["budget"].__setitem__("picks", p), graph=False)
-            user = self.pick_prompt(n, last, new_steers, p, picks)
-            self.say(f"── pick {p} · budget {b.get('used')}/{b.get('turns')} turns ──", "turn", n)
-            act = self.ask_json(PICK.replace("@QMAX", str(self.qmax())), user)
+            user = (self.sched.pick_prompt if sched else self.pick_prompt)(n, last, new_steers, p, picks)
+            self.say(f"── {'schedule' if sched else 'pick'} {p} · budget {b.get('used')}/{b.get('turns')} turns ──",
+                     "turn", n)
+            act = self.ask_json((sch.SCHED_PICK if sched else PICK).replace("@QMAX", str(self.qmax())), user)
             if not act:
                 bad += 1
                 last = "System: your last reply was not a JSON action."
@@ -1154,11 +1198,21 @@ class Journey:
                     return "loop", {}
                 continue
             kind = str(act.get("action") or "").strip().lower()
-            kind = PICK_ALIASES.get(kind, kind)
+            if sched:                   # its own actions first (a journey's aliases make reply a done)
+                kind = kind if kind in sch.SCHED_ACTIONS else sch.SCHED_ALIASES.get(kind) or PICK_ALIASES.get(kind, kind)
+            else:
+                kind = PICK_ALIASES.get(kind, kind)
             mem.trace(n, {"k": "pick", "rk": k, "p": p, "a": act})
             why = clip(act.get("why") or "", 200)
             if kind == "done":
                 return "done", act
+            if sched and kind in ("dispatch", "reply", "delve"):
+                r = self.sched.act(n, k, kind, act, c, left, st)
+                if isinstance(r, tuple):
+                    return r
+                if r is not None:
+                    last, bad = r, 0
+                    continue
             if kind == "delve":
                 it = self.item(c, act.get("item") or act.get("k") or act.get("step"))
                 if not it:
@@ -1241,6 +1295,10 @@ class Journey:
                 ans = self.ask_user(n, q, k)
                 last = f"[USER ANSWER] {ans}" if ans else "[USER ANSWER] (none: take the most reasonable choice)"
                 continue
+            if kind == "extend" and under:  # the budget approval is its scheduler's: back to it
+                add = max(2, min(as_int(act.get("turns"), 6), int(getattr(args, "budget", 36) or 36)))
+                return "extend", {"text": f"asks for +{add} turns" + (f": {why}" if why else ""), "turns": add,
+                                  "why": why}
             if kind == "extend":
                 if b.get("extended") or b.get("denied"):
                     last = "System: the budget was extended (or refused) once already: done with what you have."
@@ -1268,7 +1326,7 @@ class Journey:
                     last = ("System: the user did not approve more turns: done now with what you have (say what is "
                             "left in next).")
                 continue
-            last = f"System: unknown action {kind!r}. Use one of: {', '.join(PICK_ACTIONS)}."
+            last = f"System: unknown action {kind!r}. Use one of: {', '.join(sch.SCHED_ACTIONS if sched else PICK_ACTIONS)}."
             bad += 1
             if bad >= 4:
                 return "loop", {}
@@ -1286,6 +1344,11 @@ class Journey:
         if steers:
             parts.append("[STEERS] the user's words (latest last; ★ = new)\n" + "\n".join(
                 f" {'★' if s.get('text') in new_steers else '-'} {clip(s.get('text'), 300)}" for s in steers[-5:]))
+        am = (c.get("amended") or [])[-5:]
+        if am:              # written by contexts derived from it with ====c<n>w (xpfi_lineage: in place)
+            parts.append("[AMENDED] contexts derived from this one changed it (it is theirs to write: ====c<n>w)\n"
+                         + "\n".join(f" ✎ {when(x.get('ts'))} {x.get('by')} → {x.get('target')}: {clip(x.get('what'), 240)}"
+                                      for x in am))
         reqs = (c.get("requests") or [])[:-1][-2:]
         if reqs:
             parts.append("[EARLIER] requests of this context\n" + "\n".join(
@@ -1372,6 +1435,10 @@ class Journey:
             "@PARENT", ' {"action":"parent","open":"c1.2"}                              the context this one was born from '
                        '([LINEAGE]) and ITS parents, freely: "open" a step (c1.2: its full result, facts, evidence paths, '
                        'every turn) or a context (c1) whole · "query" searches them all · no argument: the map\n'
+                       ' {"action":"amend","target":"c1.2","result":"..","status":"done","fact":".."}   change a step of the '
+                       'lineage (or "target":"c1" with "add":"a new step" / "fact"), only when the work proves it: a ✎ '
+                       'writable parent changes for everyone; anything else is copy-on-write: your own copy changes, the '
+                       'original stays\n'
             if self.lineage.parents(mem.card(n)) else "")
         ctx = self.sub_context(n, k, quota, hits, db_on, revisit)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": ctx}]
@@ -1726,6 +1793,7 @@ class Journey:
     # ================================================================ the end of a dispatch
     def finish(self, n: int, k: int, end: str, out: dict, st: dict):
         a, mem = self.a, self.mem
+        d = a.dispatch if a.dispatch and a.dispatch.get("n") == n else None   # a component: back to its scheduler
         text = str(out.get("text") or out.get("answer") or "").strip()
         nxt = str(out.get("next") or "").strip()
         if nxt.lower() in ("n/a", "-", "null", "none", "") or re.match(r"^(nothing|no (further|more|other)\b)", nxt,
@@ -1740,7 +1808,12 @@ class Journey:
                     "budget": "the budget ran out", "cancel": "stopped by the user",
                     "timeout": "the plan waits for your approval (y in this console starts it)",
                     "rejected": "the plan was not approved",
-                    "llm": f"the LLM stopped answering ({clip(out.get('text'), 100)})"}.get(end, "no answer")
+                    "llm": f"the LLM stopped answering ({clip(out.get('text'), 100)})",
+                    "slice": f"its slice is spent: paused by its scheduler c{(d or {}).get('s')}",
+                    "paused": f"paused: the user speaks to its scheduler c{(d or {}).get('s')}"}.get(end, "no answer")
+            if d and end == "cancel":
+                text = "cancelled by the user: " + ("its scheduler stops too" if a.cancel.is_set() else
+                                                    "its scheduler goes on")
             subs = st.get("subs") or []
             if subs:
                 text += " — sub-contexts so far: " + ", ".join(subs[-8:])
@@ -1748,10 +1821,12 @@ class Journey:
         def upd(cc):
             req = (cc.get("requests") or [{}])[-1]
             req.update(answer=clip(text, 3000), end=end, ended=utc_now())
+            if end == "extend":
+                req["asks"] = {"turns": out.get("turns"), "why": out.get("why")}
             cc["next"] = nxt
             cc["answer"] = clip(text, 3000)
-            cc["status"] = "paused" if end in ("cancel", "llm", "error") else "done" if end == "done" else \
-                "waiting" if end == "timeout" else "idle"
+            cc["status"] = "paused" if end in ("cancel", "llm", "error", "slice", "extend", "paused") else \
+                "done" if end == "done" else "waiting" if end == "timeout" else "idle"
             for x in cc.get("plan") or []:
                 if x.get("status") == "active":
                     x["status"] = "cut"
@@ -1770,7 +1845,10 @@ class Journey:
             self.say(f"   ◇ c{n} ({end}): {clip(text, 600)}", "warn", n)
         if nxt:
             self.say(f"   ➜ next: {clip(nxt, 300)}", "move", n)
-        if end == "cancel":
+        if d:
+            self.say(f" ⇠ c{n} {sch.SIGNAL_TEXT.get(end, end)}: back to its scheduler c{d['s']} · {when(utc_now())}",
+                     "move", n)
+        elif end == "cancel":
             self.say(f"⏸ c{n} paused: type to continue it", "warn", n)
         elif end != "llm":
             self.say(f" ⌂ back at base · {when(utc_now())}", "dim", n)
@@ -1778,13 +1856,15 @@ class Journey:
                 a.mag_safe(n, f"{text} {nxt}", "end", 1.0, [])
             except Exception:  # noqa: BLE001
                 pass
-        mem.state["at"] = "base"
-        mem.save_state()
+        if not d:
+            mem.state["at"] = "base"
+            mem.save_state()
         title = mem.card(n).get("title") or ""
         a.on_cop({"ts": utc_now(), "kind": "journey" if end == "done" else "event",
-                  "title": f"{'◆' if end == 'done' else '◇'} c{n} {end}: {clip(title, 120)} · back at base",
+                  "title": f"{'◆' if end == 'done' else '◇'} c{n} {end}: {clip(title, 120)} · "
+                           + (f"back to its scheduler c{d['s']}" if d else "back at base"),
                   "text": clip(text, 600)})
-        if end not in ("cancel", "llm") and not a.stopped() and self.res.unclassified():
+        if not d and end not in ("cancel", "llm") and not a.stopped() and self.res.unclassified():
             try:
                 self.classify_resources()
             except Exception as e:  # noqa: BLE001
@@ -2642,6 +2722,111 @@ class Journey:
         rec = self.evidence(n, k, "parent", text, what=label)
         self.strace(n, k, {"k": "parent", "what": label, "e": rec["e"]})
         return self.attach(text, rec, head=f"[lineage · {label} · kept whole as e{rec['e']}: {short_path(rec['path'])}]")
+
+    def do_amend(self, n: int, k: int, act: dict, st: dict) -> str:
+        """Change the lineage: a step's result / status / a fact (target c1.2), a context's new step / fact (target c1).
+        A writable parent (====c1.2w / c1w) changes in place, for everyone; anything else of the lineage is
+        COPY-ON-WRITE: the change goes to a copy in this context's card ("cow"), which it and the contexts born from it
+        see (xpfi_lineage.Lineage.pcard); the original stays as it was."""
+        L, mem = self.lineage, self.mem
+        c = mem.card(n)
+        sid = f"c{n}.{k}"
+        if not L.parents(c):
+            return "Error: this context was not born from another one: nothing to amend (no parent)"
+        ref = str(act.get("target") or act.get("to") or act.get("ref") or act.get("step") or act.get("open") or "")
+        m = re.match(r"^\s*c?(\d+)(?:\.(\d+))?\s*$", ref)
+        if not m:
+            return 'Error: amend needs "target": "c1.2" (a step: result, status, fact) or "c1" (a context: add, fact)'
+        tn, tk = int(m.group(1)), int(m.group(2)) if m.group(2) else None
+        if not L.in_lineage(c, tn):
+            names = ", ".join(f"c{p['n']}" for p in L.ancestors(c))
+            return f"Error: c{tn} is not in the lineage of c{n} ({names}): only the lineage can be amended"
+        result = str(act.get("result") or act.get("text") or "").strip() if tk else ""
+        status = str(act.get("status") or act.get("outcome") or "").strip().lower()
+        fact = str(act.get("fact") or act.get("note") or "").strip()
+        add = "" if tk else str(act.get("add") or act.get("new_step") or act.get("add_step") or "").strip()
+        if tk and status and status not in ("done", "partial", "dead_end", "failed", "todo"):
+            return "Error: status is one of done, partial, dead_end, failed, todo (todo reopens the step)"
+        if tk and not (result or status or fact):
+            return 'Error: amend a step with "result" (and "status") or "fact"'
+        if not tk and not (add or fact):
+            return 'Error: amend a context with "add" (a new step for it) or "fact"'
+        p = next((q for q in L.parents(c) if int(q["n"]) == tn), None)
+        write = bool(p and L.grants(p, tk))
+        view = L.pcard(tn, None if write else L.overlay(c))
+        it = self.item(view, tk) if tk else None
+        if tk and not it:
+            return f"Error: c{tn} has no step {tk} (its plan: " + ", ".join(
+                f"c{tn}.{x['k']}" for x in view.get("plan") or []) + ")"
+        what = "; ".join([f"result → {clip(line1(result), 160)}"] * bool(result) + [f"status → {status}"] * bool(status)
+                         + [f"+ step \"{clip(add, 100)}\""] * bool(add) + [f"+ fact {clip(fact, 160)}"] * bool(fact))
+        target = f"c{tn}.{tk}" if tk else f"c{tn}"
+        rec = {"ts": utc_now(), "by": sid, "target": target, "what": what}
+        if write:                       # in place: the parent itself, for everyone
+            g = mem.fact(fact, "fact", n=tn) if fact else ""
+
+            def upd(cc):
+                if tk:
+                    x = self.item(cc, tk)
+                    x.setdefault("amended", []).append(dict(rec, result=x.get("result"), status=x.get("status")))
+                    if result:
+                        x["result"] = clip(result, 1500)
+                    if status:
+                        x["status"] = status
+                    x["event"] = f"amended by {sid} {when(utc_now())}"
+                elif add:
+                    plan = cc.setdefault("plan", [])
+                    plan.append({"k": max([int(y.get("k") or 0) for y in plan] or [0]) + 1, "text": clip(add, 160),
+                                 "status": "todo", "added": utc_now(), "by": sid})
+                cc.setdefault("amended", []).append(rec)
+            mem.update(tn, upd)
+            if tk and it.get("sub"):
+                def us(s_):
+                    if result:
+                        s_["result"] = clip(result, 2000)
+                    if status:
+                        s_["status"] = status
+                    if g:
+                        s_.setdefault("facts", []).append(g)
+                    s_.setdefault("amended", []).append(rec)
+                mem.update_sub(tn, tk, us)
+                if g:
+                    mem.graph.edge(mem.sg(tn, tk), "FOUND", g, ts=utc_now())
+            mem.trace(tn, {"k": "amended", **rec})
+            self.say(f" ✎ {sid} amends {target}: {what}", "move", tn)
+            self.a.on_cop({"ts": utc_now(), "kind": "event", "title": f"✎ {sid} amends {target}", "text": what})
+            dst = mem.sg(tn, tk) if tk and it.get("sub") else mem.cg(tn)
+            out = f"{target} amended in place (c{tn} is writable for c{n}; everyone sees it): {what}"
+        else:                           # copy-on-write: this context's own copy; the original stays
+            g = mem.fact(fact, "fact", n=n) if fact else ""
+
+            def cw(cc):
+                p_ = cc.setdefault("cow", {}).setdefault(target, {"since": utc_now()})
+                if tk:
+                    p_.setdefault("was", {"result": it.get("result"), "status": it.get("status")})
+                    if result:
+                        p_["result"] = clip(result, 1500)
+                    if status:
+                        p_["status"] = status
+                if add:
+                    p_.setdefault("add", []).append({"text": clip(add, 160), "ts": utc_now(), "by": sid})
+                if fact:
+                    p_.setdefault("facts", []).append({"text": clip(fact, 600), "gid": g, "by": sid})
+                p_.setdefault("edits", []).append(rec)
+            mem.update(n, cw)
+            if g:
+                mem.graph.edge(mem.sg(n, k), "FOUND", g, ts=utc_now())
+            self.say(f" │   ⎘ {target} copied on write: {what} (c{tn} itself unchanged)", "move", n)
+            dst = mem.sg(tn, tk) if tk and it.get("sub") else mem.cg(tn)
+            why = (f"c{tn} is a read-only parent" if p else f"c{tn} is an ancestor (always read-only)") + \
+                (f" (only c{tn}.{p['k']} is writable)" if p and p.get("w") else "")
+            out = (f"{target} copy-on-write: {why}, so the change went to c{n}'s own copy ({what}); c{n} and the "
+                   f"contexts born from it see {target} that way, c{tn} itself and everyone else see the original")
+        mem.graph.edge(mem.sg(n, k), "AMENDS", dst, ts=utc_now(), mode="write" if write else "cow", what=clip(what, 300))
+        self.strace(n, k, {"k": "amend", "mode": "write" if write else "cow", **rec})
+        for sig in [x for x in st.get("seen") or {} if '"action": "parent"' in x]:
+            del st["seen"][sig]         # the lineage changed: reading it again is no repeat
+        return out
 
     def do_recall(self, n: int, k: int, act: dict, st: dict) -> str:
         q = str(act.get("query") or act.get("text") or "").strip()

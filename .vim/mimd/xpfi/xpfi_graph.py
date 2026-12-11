@@ -260,8 +260,8 @@ LABELS = {"context": "XpfiContext", "conn": "XpfiConn", "object": "XpfiObject", 
 EDGE_TYPES = {"TAIL", "RELATED", "PINNED", "TOUCHED", "FOUND", "ABOUT", "RAN", "USES", "MEASURED", "OF", "MADE", "USED",
               "STEERED", "IN", "HAS", "REFERS", "EXPORTED", "HANDLES", "ON", "BACKED_UP", "LEARNED", "SWITCHED",
               "MAGNET", "PLANS", "NEXT", "EVIDENCE", "DISPATCHED", "WALKS", "RECALLS", "NAVIGATED", "ACCESSED",
-              "DERIVED_FROM"}
-EDGE_W = {"TAIL": 1.2, "RELATED": 1.0, "PINNED": 1.5, "TOUCHED": 0.8, "FOUND": 1.0, "ABOUT": 1.0, "RAN": 0.5,
+              "DERIVED_FROM", "SCHEDULES", "AMENDS"}
+EDGE_W = {"TAIL": 1.2, "SCHEDULES": 1.3, "AMENDS": 1.2, "RELATED": 1.0, "PINNED": 1.5, "TOUCHED": 0.8, "FOUND": 1.0, "ABOUT": 1.0, "RAN": 0.5,
           "USES": 0.6, "MEASURED": 0.8, "OF": 0.5, "MADE": 1.0, "USED": 0.6, "STEERED": 0.6, "IN": 0.05, "HAS": 0.3,
           "REFERS": 0.4, "EXPORTED": 1.0, "HANDLES": 1.5, "ON": 1.0, "BACKED_UP": 0.8, "LEARNED": 1.2,
           "SWITCHED": 0.7, "MAGNET": 1.0, "PLANS": 1.0, "NEXT": 0.8, "EVIDENCE": 0.4, "DISPATCHED": 1.0,
